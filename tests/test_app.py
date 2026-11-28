@@ -100,7 +100,8 @@ def test_onboarding_has_no_ticker_input_and_scans_sp_market(monkeypatch, tmp_pat
     mode_radio = [r for r in at.sidebar.radio if r.label == 'Stock discovery mode'][0]
     mode_radio.set_value('Manual Ticker Lookup').run()
     assert not at.exception
-    assert any('1. Six-agent suggestion workflow — AAPL' in s.value for s in at.subheader)
+    assert any('Candidate Brief — AAPL' in s.value for s in at.subheader)
+    assert len(at.tabs) >= 4
 
 
 def test_app_manual_mode_dropped_branch_disables_approval(monkeypatch, tmp_path):
