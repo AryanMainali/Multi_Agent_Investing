@@ -250,3 +250,47 @@ def test_llm_client_json_parsing_and_mock_openai(monkeypatch):
     text, mode = generate_text('sys', 'usr', cfg)
     assert mode == 'llm:openai:gpt-4o-mini'
     assert parse_json_object(text)['sentiment'] == 'BULLISH'
+
+
+def test_gemini_model_cascade_and_http_error_detail(monkeypatch):
+    calls = []
+
+    class MockGeminiResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.reason = 'Error'
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                err = requests.HTTPError(f'{self.status_code} Error', response=self)
+                raise err
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append((url, headers))
+        if 'gemini-2.5-flash:' in url:
+            return MockGeminiResp(429, {'error': {'status': 'RESOURCE_EXHAUSTED', 'message': 'Quota exceeded'}})
+        return MockGeminiResp(200, {'candidates': [{'content': {'parts': [{'text': 'Plain-English Gemini summary'}]}}]})
+
+    monkeypatch.setattr(requests, 'post', fake_post)
+    cfg = LLMConfig(provider='gemini', api_key='AIza-dummy-test')
+    text, mode = generate_text('sys', 'usr', cfg)
+    assert text == 'Plain-English Gemini summary'
+    assert mode == 'llm:gemini:gemini-2.5-flash-lite'
+    assert calls[0][1]['x-goog-api-key'] == 'AIza-dummy-test'
+
+    # Non-retriable 400 invalid key surfaces exact HTTP status and sanitized reason
+    monkeypatch.setattr(
+        requests,
+        'post',
+        lambda *a, **kw: MockGeminiResp(
+            400, {'error': {'status': 'INVALID_ARGUMENT', 'message': 'API key not valid. Please pass a valid API key.'}}
+        ),
+    )
+    bad_text, bad_mode = generate_text('sys', 'usr', cfg)
+    assert bad_text is None
+    assert 'HTTP 400' in bad_mode and 'API key not valid' in bad_mode
+

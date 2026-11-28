@@ -8,6 +8,7 @@ Never places orders or contacts any brokerage endpoint.
 from dataclasses import dataclass
 import json
 import os
+import time
 import requests
 from core.config import load_dotenv_file
 
@@ -23,8 +24,35 @@ class LLMConfig:
 DEFAULT_MODELS = {
     'openai': 'gpt-4o-mini',
     'anthropic': 'claude-3-5-haiku-latest',
-    'gemini': 'gemini-2.0-flash',
+    'gemini': 'gemini-2.5-flash',
 }
+
+GEMINI_FALLBACK_MODELS = (
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-2.0-flash',
+)
+
+
+def _extract_http_error_detail(resp: requests.Response | None, exc: Exception) -> str:
+    """Build a short, key-safe diagnostic string (e.g. 'HTTP 429: quota exceeded') without exposing secrets."""
+    if resp is None:
+        return type(exc).__name__
+    code = resp.status_code
+    reason = ''
+    try:
+        payload = resp.json()
+        err = payload.get('error')
+        if isinstance(err, dict):
+            status_str = str(err.get('status') or '').strip()
+            msg_str = str(err.get('message') or '').strip().splitlines()[0][:90]
+            reason = f"{status_str}: {msg_str}".strip(': ')
+        elif isinstance(err, str):
+            reason = err[:90]
+    except Exception:
+        reason = (resp.reason or '')[:60]
+    return f"HTTP {code}" + (f" ({reason})" if reason else '')
 
 
 def resolve_provider_and_key(config: LLMConfig | None = None) -> tuple[str | None, str | None, str | None]:
@@ -34,7 +62,12 @@ def resolve_provider_and_key(config: LLMConfig | None = None) -> tuple[str | Non
         return None, None, None
 
     anthropic_default = (os.environ.get('CLAUDE_MODEL') or '').strip() or DEFAULT_MODELS['anthropic']
-    defaults = {**DEFAULT_MODELS, 'anthropic': anthropic_default}
+    gemini_default = (os.environ.get('GEMINI_MODEL') or '').strip() or DEFAULT_MODELS['gemini']
+    defaults = {
+        **DEFAULT_MODELS,
+        'anthropic': anthropic_default,
+        'gemini': gemini_default,
+    }
 
     if cfg.provider in ('openai', 'anthropic', 'gemini'):
         env_map = {
@@ -59,6 +92,66 @@ def resolve_provider_and_key(config: LLMConfig | None = None) -> tuple[str | Non
     return None, None, None
 
 
+def _call_gemini_with_fallbacks(
+    key: str,
+    preferred_model: str,
+    system_prompt: str,
+    user_prompt: str,
+    timeout: float,
+    allow_model_cascade: bool = True,
+) -> tuple[str | None, str]:
+    """Call Google Gemini generateContent with automatic model cascade on 404/429 and header auth."""
+    models_to_try = [preferred_model]
+    if allow_model_cascade:
+        for candidate in GEMINI_FALLBACK_MODELS:
+            if candidate not in models_to_try:
+                models_to_try.append(candidate)
+
+    last_resp: requests.Response | None = None
+    last_exc: Exception | None = None
+
+    for idx, mdl in enumerate(models_to_try):
+        url = f'https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent'
+        try:
+            resp = requests.post(
+                url,
+                headers={
+                    'x-goog-api-key': key,
+                    'Content-Type': 'application/json',
+                },
+                json={
+                    'systemInstruction': {'parts': [{'text': system_prompt}]},
+                    'contents': [{'parts': [{'text': user_prompt}]}],
+                    'generationConfig': {'temperature': 0.2},
+                },
+                timeout=timeout,
+            )
+            if resp.status_code in (404, 429, 503) and idx < len(models_to_try) - 1:
+                last_resp = resp
+                if resp.status_code in (429, 503):
+                    time.sleep(0.8)
+                continue
+            resp.raise_for_status()
+            candidates = resp.json().get('candidates') or []
+            if not candidates:
+                return None, f'deterministic_synthesis (Gemini empty candidates on {mdl})'
+            parts = (candidates[0].get('content') or {}).get('parts') or []
+            text = '\n'.join(p.get('text', '') for p in parts if isinstance(p, dict)).strip()
+            return (text or None), f'llm:gemini:{mdl}'
+        except requests.HTTPError as http_err:
+            last_resp = http_err.response if http_err.response is not None else last_resp
+            last_exc = http_err
+            # Non-retriable auth/key errors (400 invalid key, 403 forbidden) stop immediately
+            if last_resp is not None and last_resp.status_code in (400, 401, 403):
+                break
+        except Exception as exc:
+            last_exc = exc
+            break
+
+    detail = _extract_http_error_detail(last_resp, last_exc or RuntimeError('GeminiError'))
+    return None, f'deterministic_synthesis (LLM fallback: {detail})'
+
+
 def generate_text(
     system_prompt: str,
     user_prompt: str,
@@ -71,6 +164,7 @@ def generate_text(
         return None, 'deterministic_synthesis (no LLM API key configured)'
 
     timeout = config.timeout_seconds if config else 20.0
+    resp: requests.Response | None = None
     try:
         if provider == 'openai':
             resp = requests.post(
@@ -114,23 +208,19 @@ def generate_text(
             return (text or None), f'llm:anthropic:{model}'
 
         if provider == 'gemini':
-            url = f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
-            resp = requests.post(
-                url,
-                params={'key': key},
-                headers={'Content-Type': 'application/json'},
-                json={
-                    'systemInstruction': {'parts': [{'text': system_prompt}]},
-                    'contents': [{'parts': [{'text': user_prompt}]}],
-                    'generationConfig': {'temperature': 0.2},
-                },
+            explicit_custom = bool(config and config.model)
+            return _call_gemini_with_fallbacks(
+                key=key,
+                preferred_model=model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
                 timeout=timeout,
+                allow_model_cascade=not explicit_custom,
             )
-            resp.raise_for_status()
-            parts = resp.json()['candidates'][0]['content']['parts']
-            text = '\n'.join(p.get('text', '') for p in parts).strip()
-            return (text or None), f'llm:gemini:{model}'
 
+    except requests.HTTPError as http_err:
+        detail = _extract_http_error_detail(http_err.response or resp, http_err)
+        return None, f'deterministic_synthesis (LLM fallback: {detail})'
     except Exception as exc:
         return None, f'deterministic_synthesis (LLM fallback: {type(exc).__name__})'
 

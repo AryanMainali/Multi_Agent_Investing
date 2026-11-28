@@ -48,8 +48,11 @@ DEFAULT_SETTINGS: dict = {
 }
 
 
+_DOTENV_MANAGED_KEYS: set[str] = set()
+
+
 def load_dotenv_file(dotenv_path: Path | None = None, override: bool = False) -> None:
-    """Load key=value pairs from .env into os.environ without external dependencies."""
+    """Load key=value pairs from .env into os.environ (refreshing keys previously loaded from .env)."""
     target = dotenv_path or ENV_PATH
     if not target.exists():
         return
@@ -71,8 +74,9 @@ def load_dotenv_file(dotenv_path: Path | None = None, override: bool = False) ->
             val = val[1:-1]
         elif ' #' in val:
             val = val.split(' #', 1)[0].strip()
-        if key and (override or key not in os.environ):
+        if key and (override or key not in os.environ or key in _DOTENV_MANAGED_KEYS):
             os.environ[key] = val
+            _DOTENV_MANAGED_KEYS.add(key)
 
 
 def _parse_scalar(raw: str):
