@@ -102,6 +102,11 @@ def evaluate_proposal_rules(proposal: dict, ctx: dict, cfg: dict | None = None) 
     if ctx.get('high_flags'):
         reasons.append('high-severity news: ' + '; '.join(ctx['high_flags'][:3]))
 
+    days_to_earn = ctx.get('days_to_earnings')
+    block_earn_days = int(active_cfg.get('block_before_earnings_days', 3))
+    if days_to_earn is not None and 0 <= int(days_to_earn) <= block_earn_days:
+        reasons.append(f"upcoming earnings in {days_to_earn} day(s) (within {block_earn_days}d blackout)")
+
     max_ideas = int(active_cfg.get('max_ideas_per_day', 10))
     if int(ctx.get('approved_today', 0)) >= max_ideas:
         reasons.append(f"daily limit of {max_ideas} ideas reached")
@@ -172,6 +177,7 @@ def evaluate_risk_gate(
     candidate_sector: str | None = None,
     reference_date: date | None = None,
     max_data_age_days: int | None = None,
+    earnings_blackout_days: int | None = None,
 ) -> dict:
     """Deterministic Yes/No gate deciding whether a Strategy idea reaches Report (AI) or gets Dropped."""
     risk_cfg = load_settings().get('risk', {})
@@ -289,6 +295,27 @@ def evaluate_risk_gate(
     checks.append({'check': 'High-severity news block', 'passed': news_flags_ok, 'detail': news_detail})
     if not news_flags_ok:
         drop_reasons.append(f"High-severity adverse news event flagged: {'; '.join(high_flags[:3])}")
+
+    # Check 7B: Upcoming quarterly earnings blackout window (prevents binary overnight gap-through risk)
+    cal = research.get('calendar') or {}
+    days_to_earn = cal.get('days_to_earnings')
+    next_earn_date = cal.get('next_earnings_date')
+    block_earn_days = int(
+        earnings_blackout_days
+        if earnings_blackout_days is not None
+        else risk_cfg.get('block_before_earnings_days', 3)
+    )
+    earnings_ok = not (days_to_earn is not None and 0 <= int(days_to_earn) <= block_earn_days)
+    if days_to_earn is not None:
+        earn_detail = f"Next earnings {next_earn_date} ({days_to_earn}d away; blackout <={block_earn_days}d)"
+    else:
+        earn_detail = f"No imminent earnings scheduled within {block_earn_days}d blackout"
+    checks.append({'check': 'Upcoming earnings blackout', 'passed': earnings_ok, 'detail': earn_detail})
+    if not earnings_ok:
+        drop_reasons.append(
+            f"Upcoming earnings blackout: quarterly earnings scheduled on {next_earn_date} "
+            f"({days_to_earn} day(s) away, within {block_earn_days}-day binary gap-risk window)."
+        )
 
     # Check 8: Severe bearish research headwind check
     sentiment = str(research.get('sentiment', 'NEUTRAL')).upper()

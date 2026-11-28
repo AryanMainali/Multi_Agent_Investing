@@ -122,8 +122,17 @@ def render_candidate_decision_workspace(
         st.line_chart(chart, height=250)
 
         with st.container(border=True):
+            cal = res.get('calendar') or {}
+            cal_badges = []
+            if cal.get('next_earnings_date'):
+                cal_badges.append(f"**Next Earnings:** `{cal['next_earnings_date']}` ({cal['days_to_earnings']}d)")
+            if cal.get('ex_dividend_date'):
+                cal_badges.append(f"**Ex-Dividend:** `{cal['ex_dividend_date']}` ({cal['days_to_ex_dividend']}d)")
+
             if gate_passed:
                 st.markdown('**Why This Surfaced & Key Watchpoints**')
+                if cal_badges:
+                    st.caption(' · '.join(cal_badges))
                 for item in strat.get('rationale', [])[:3]:
                     st.markdown(f"- {item}")
                 if res.get('catalysts'):
@@ -136,6 +145,8 @@ def render_candidate_decision_workspace(
                 )
             else:
                 st.markdown('**Why the Risk Gate Dropped This Candidate**')
+                if cal_badges:
+                    st.caption(' · '.join(cal_badges))
                 for reason_item in risk['drop_reasons']:
                     st.markdown(f"- {reason_item}")
                 st.caption('Automatically recorded in `dropped_ideas` inside `outputs/decisions.db`.')
@@ -252,6 +263,9 @@ def render_candidate_decision_workspace(
 
         with insp_res:
             st.write(res['summary'])
+            if res.get('calendar') and (res['calendar'].get('next_earnings_date') or res['calendar'].get('ex_dividend_date')):
+                st.markdown('**Corporate Calendar (Earnings & Dividends)**')
+                st.json(res['calendar'])
             if res.get('event_flags'):
                 st.markdown('**Structured News Event Flags**')
                 st.dataframe(pd.DataFrame(res['event_flags']), width='stretch', hide_index=True)
@@ -301,7 +315,7 @@ def render_backtest_lab_tab(
         return
 
     selected_keys = [NAME_TO_STRATEGY_KEY[name] for name in selected_names]
-    summary_df, equity_df, results_by_key = compare_strategies(
+    summary_df, _, results_by_key = compare_strategies(
         data,
         starting_cash=bankroll,
         policy=policy,
@@ -329,8 +343,6 @@ def render_backtest_lab_tab(
         f"-{lowest_dd_row['Max Drawdown (%)']:.2f}%",
         delta_color='off',
     )
-
-    st.line_chart(equity_df, height=300)
 
     st.dataframe(
         summary_df,

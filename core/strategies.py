@@ -81,15 +81,6 @@ STRATEGIES: dict[str, StrategySpec] = {
         entry_reason='Walk-forward ML P(5d up) >= 54%',
         exit_reason='Walk-forward ML P(5d up) < 46%',
     ),
-    'buy_and_hold': StrategySpec(
-        key='buy_and_hold',
-        name='Buy & Hold (Benchmark)',
-        category='Benchmark',
-        description='Allocate starting cash into whole shares on the first available open (with fees/slippage) and hold.',
-        entry_reason='Initial benchmark buy',
-        exit_reason='End of period',
-        uses_risk_policy=False,
-    ),
 }
 
 
@@ -174,12 +165,5 @@ def generate_signals(
         prior_bull = bull.shift(1, fill_value=False)
         x['ENTRY_SIGNAL'] = (bull & ~prior_bull & p_up.notna()).astype(bool)
         x['EXIT_SIGNAL'] = ((p_up < 0.46) & p_up.notna()).astype(bool)
-
-    elif strategy == 'buy_and_hold':
-        entry = pd.Series(False, index=x.index)
-        if len(entry) > 0:
-            entry.iloc[0] = True
-        x['ENTRY_SIGNAL'] = entry
-        x['EXIT_SIGNAL'] = pd.Series(False, index=x.index)
 
     return x, spec

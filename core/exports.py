@@ -70,6 +70,13 @@ def build_suggestion_report_markdown(
         '',
         f"### 2. Research (AI)\n- Sentiment: `{res['sentiment']}` (`{res['sentiment_score']:+.2f}`) | Mode: `{res['ai_mode']}`",
         f"- Summary: {res['summary']}",
+        (
+            f"- Corporate Calendar: Next Earnings `{res['calendar'].get('next_earnings_date') or 'N/A'}` "
+            f"({res['calendar'].get('days_to_earnings')}d) | "
+            f"Ex-Dividend `{res['calendar'].get('ex_dividend_date') or 'N/A'}`"
+            if res.get('calendar')
+            else ''
+        ),
         '',
         f"### 3. Strategy\n- Primary Strategy: **{strat['strategy_name']}** | Action: `{strat['action']}` | "
         f"Conviction: `{strat['conviction_score']:+d}/5` | Bullish Consensus: `{strat['bullish_strategies_count']}/{strat['total_active_strategies']}`",

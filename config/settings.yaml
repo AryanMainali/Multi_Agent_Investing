@@ -19,6 +19,9 @@ risk:
   min_backtest_accuracy: 0.51
   max_data_age_days: 5       # warn/reject if latest price bar is older than N calendar days
   block_on_high_severity_days: 3
+  block_before_earnings_days: 3   # auto-block new entries within 0..N calendar days before earnings
+  warn_before_earnings_days: 7    # surface Monitor warning when earnings are 4..N days away
+  warn_before_ex_dividend_days: 3 # surface Monitor note when ex-dividend date is within 0..N days
   max_ideas_per_day: 10
   kelly_fraction: 0.25       # quarter-Kelly informational reference
   max_position_pct: 20.0     # default medium allocation cap (% of bankroll)

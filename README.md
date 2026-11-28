@@ -40,7 +40,7 @@ pytest -q                          # unit, scanner, workflow, ML, scorecard, no-
 
 | Command | What it does |
 |---|---|
-| `python run_demo.py` | Scan S&P 100 for Top 5 sector-diversified fits, run 6-agent pipeline & 8-strategy backtest |
+| `python run_demo.py` | Scan S&P 100 for Top 5 sector-diversified fits, run 6-agent pipeline & 7-strategy backtest |
 | `python run_demo.py --scan sp500` | Run full S&P 500 universe discovery scan |
 | `python run_demo.py --mode watchlist` | Evaluate the team watchlist configured in `config/settings.yaml` |
 | `python run_demo.py --ticker AAPL` | Run the 6-agent suggestion workflow & backtester on a single symbol |
@@ -52,7 +52,7 @@ pytest -q                          # unit, scanner, workflow, ML, scorecard, no-
 - **Team Settings (`config/settings.yaml` & `.env.example`)**: Shared team-edited configuration for watchlist symbols, ML forecast horizon, walk-forward accuracy windows, risk thresholds, high-severity news blocks, and Monitor staleness alerts.
 - **Autonomous S&P 100 / S&P 500 Scanner (`core/universe.py`, `core/scanner.py`)**: Two-stage batch OHLCV & capital-aware market scanner enforcing whole-share affordability, remaining portfolio heat, and sector diversification.
 - **Structured News Event Flagging (`agents/research_agent.py`, `core/llm.py`)**: Reads Yahoo Finance (plus optional read-only Alpaca News) headlines and flags events (`earnings`, `guidance`, `legal`, `regulatory`, `merger`, `analyst_rating`, `product`, `macro`) with `low`/`medium`/`high` severity via Claude tool-schema / OpenAI / Gemini or built-in keyword rules.
-- **Multi-Strategy + Walk-Forward ML (`agents/strategy_agent.py`, `core/ml_model.py`, `core/strategies.py`)**: Combines 8 strategies (`SMA 20/50`, `EMA 12/26`, `MACD`, `RSI 14`, `Bollinger Bands`, `Donchian 20/10`, `ML Walk-Forward Logistic (5d)`, and `Buy & Hold`) with embargoed out-of-sample accuracy tracking.
+- **Multi-Strategy + Walk-Forward ML (`agents/strategy_agent.py`, `core/ml_model.py`, `core/strategies.py`)**: Combines 7 active risk-managed strategies (`SMA 20/50`, `EMA 12/26`, `MACD`, `RSI 14`, `Bollinger Bands`, `Donchian 20/10`, and `ML Walk-Forward Logistic (5d)`) with embargoed out-of-sample accuracy tracking.
 - **Deterministic Risk Gate (`agents/risk_agent.py`)**: Hard caps on position allocation, per-trade stop-loss risk, total portfolio heat, sector concentration, volatility, liquidity, and automatic blocking on high-severity adverse news events.
 - **Plain-English Notes & `"What Would Prove It Wrong"` (`agents/report_agent.py`)**: Writes candid suggestion briefs (`outputs/reports/ideas/`) only when Risk Gate passes.
 - **Monitor Heartbeats & Retrospective Scorecard (`agents/monitor_agent.py`, `core/storage.py`)**: Tracks per-agent heartbeats, scores **both Approved and Risk-Rejected ideas** once their `horizon_days` pass so you can test whether Risk is filtering well against a 50% coin-flip baseline, writes `outputs/reports/daily/`, and supports optional Telegram alerts.

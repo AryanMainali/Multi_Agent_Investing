@@ -127,22 +127,47 @@ class MonitorAgent:
             'age_days': age_days,
         }
 
-        # 2. Check [2. Research (AI)]
+        # 2. Check [2. Research (AI)] & Calendar Event Risk
+        risk_cfg = load_settings().get('risk', {})
+        block_earn = int(risk_cfg.get('block_before_earnings_days', 3))
+        warn_earn = int(risk_cfg.get('warn_before_earnings_days', 7))
+        warn_ex_div = int(risk_cfg.get('warn_before_ex_dividend_days', 3))
+
         valid_sentiment = research.get('sentiment') in ('BULLISH', 'NEUTRAL', 'BEARISH')
         has_summary = bool(str(research.get('summary', '')).strip())
         headlines_count = len(research.get('headlines', []))
         high_flags = research.get('high_severity_flags') or []
+        cal = research.get('calendar') or {}
+        days_to_earn = cal.get('days_to_earnings')
+        days_to_ex_div = cal.get('days_to_ex_dividend')
+
         if not (valid_sentiment and has_summary):
             critical_errors.append('Research Agent output missing valid sentiment or summary.')
         if headlines_count == 0:
             warnings.append('Research Agent received 0 recent headlines from Yahoo Finance; relied on price & fundamentals.')
         if high_flags and risk_gate.get('passed'):
             critical_errors.append('High-severity adverse news flag was present on an approved idea.')
+        if days_to_earn is not None and 0 <= int(days_to_earn) <= block_earn and risk_gate.get('passed'):
+            critical_errors.append(
+                f"Earnings blackout violated: approved idea has earnings in {days_to_earn} day(s) (limit {block_earn}d)."
+            )
+        elif days_to_earn is not None and block_earn < int(days_to_earn) <= warn_earn:
+            warnings.append(
+                f"Approaching quarterly earnings on {cal.get('next_earnings_date')} ({days_to_earn} days away) — "
+                f"overnight binary gap risk if held into the announcement."
+            )
+        if days_to_ex_div is not None and 0 <= int(days_to_ex_div) <= warn_ex_div:
+            warnings.append(
+                f"Ex-dividend date on {cal.get('ex_dividend_date')} ({days_to_ex_div} day(s) away) — "
+                f"share price opens lower by the dividend amount, which can trigger tight protective stops."
+            )
+
         agent_checks['2_research_ai'] = {
             'status': 'CRITICAL' if not (valid_sentiment and has_summary) else ('WARN' if headlines_count == 0 else 'OK'),
             'sentiment': research.get('sentiment'),
             'headlines_reviewed': headlines_count,
             'event_flags_count': len(research.get('event_flags') or []),
+            'next_earnings_date': cal.get('next_earnings_date'),
             'ai_mode': research.get('ai_mode'),
         }
 

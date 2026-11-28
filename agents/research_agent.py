@@ -1,14 +1,15 @@
-"""Stage 2 [Research (AI)]: Qualitative news, event-flagging & fundamental synthesizer.
+"""Stage 2 [Research (AI)]: Qualitative news, event-flagging, calendar & fundamental synthesizer.
 
-Fetches real company metadata and recent news headlines from Yahoo Finance (plus optional
-read-only Alpaca News when ALPACA_API_KEY / ALPACA_SECRET_KEY are set in .env).
-Flags structured market-moving events (earnings, guidance, legal, regulatory, merger,
-analyst_rating, product, management, macro) with low/medium/high severity so the
-Risk Gate can automatically block high-severity adverse news events.
+Fetches real company metadata, corporate calendar dates (upcoming earnings & ex-dividend),
+and recent news headlines from Yahoo Finance (plus optional read-only Alpaca News when
+ALPACA_API_KEY / ALPACA_SECRET_KEY are set in .env).
+Flags structured market-moving events with low/medium/high severity and tracks days until
+next earnings/ex-dividend so [4. Risk Gate] can block entries ahead of binary earnings gaps.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import re
+import pandas as pd
 import requests
 import yfinance as yf
 from core.config import load_env, load_settings
@@ -82,6 +83,99 @@ FLAG_TOOL_SCHEMA = {
 }
 
 
+def _coerce_to_date(val) -> date | None:
+    """Safely convert date, datetime, Timestamp, ISO string, or epoch seconds into a date."""
+    if val is None or val == '':
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, pd.Timestamp):
+        return None if pd.isna(val) else val.date()
+    if isinstance(val, (int, float)):
+        if 100_000_000 < float(val) < 10_000_000_000:
+            return datetime.fromtimestamp(float(val), tz=timezone.utc).date()
+        return None
+    if isinstance(val, str):
+        try:
+            return date.fromisoformat(val.strip()[:10])
+        except ValueError:
+            ts = pd.to_datetime(val, utc=True, errors='coerce')
+            return None if pd.isna(ts) else ts.date()
+    return None
+
+
+def extract_calendar_events(
+    raw_calendar: dict | pd.DataFrame | None,
+    raw_info: dict | None,
+    as_of_date: date | None = None,
+) -> dict:
+    """Normalize Yahoo Finance corporate calendar (upcoming earnings & ex-dividend dates)."""
+    ref_date = as_of_date or datetime.now(timezone.utc).date()
+    cal_dict: dict = {}
+    if isinstance(raw_calendar, dict):
+        cal_dict = raw_calendar
+    elif isinstance(raw_calendar, pd.DataFrame) and not raw_calendar.empty:
+        # Older yfinance versions occasionally returned a transposed DataFrame
+        if 'Value' in raw_calendar.columns:
+            cal_dict = raw_calendar['Value'].to_dict()
+        elif len(raw_calendar.columns) >= 1:
+            cal_dict = raw_calendar.iloc[:, 0].to_dict()
+
+    info = raw_info if isinstance(raw_info, dict) else {}
+
+    # 1. Extract candidate earnings date(s)
+    raw_earn = cal_dict.get('Earnings Date')
+    earn_candidates: list[date] = []
+    if isinstance(raw_earn, (list, tuple, set)):
+        for item in raw_earn:
+            dt = _coerce_to_date(item)
+            if dt is not None:
+                earn_candidates.append(dt)
+    else:
+        dt = _coerce_to_date(raw_earn)
+        if dt is not None:
+            earn_candidates.append(dt)
+
+    if not earn_candidates:
+        for info_key in ('earningsTimestampStart', 'earningsTimestamp'):
+            dt = _coerce_to_date(info.get(info_key))
+            if dt is not None:
+                earn_candidates.append(dt)
+
+    earn_candidates = sorted(set(earn_candidates))
+    upcoming_earn = [d for d in earn_candidates if d >= ref_date]
+    next_earnings = upcoming_earn[0] if upcoming_earn else None
+    earnings_window_end = upcoming_earn[-1] if len(upcoming_earn) > 1 else None
+    days_to_earnings = (next_earnings - ref_date).days if next_earnings is not None else None
+
+    # 2. Extract ex-dividend and dividend payment dates
+    ex_div_dt = _coerce_to_date(cal_dict.get('Ex-Dividend Date')) or _coerce_to_date(info.get('exDividendDate'))
+    if ex_div_dt is not None and ex_div_dt < ref_date:
+        ex_div_dt = None
+    days_to_ex_div = (ex_div_dt - ref_date).days if ex_div_dt is not None else None
+
+    div_dt = _coerce_to_date(cal_dict.get('Dividend Date')) or _coerce_to_date(info.get('dividendDate'))
+    if div_dt is not None and div_dt < ref_date:
+        div_dt = None
+
+    eps_avg = cal_dict.get('Earnings Average')
+    rev_avg = cal_dict.get('Revenue Average')
+
+    return {
+        'as_of_date': str(ref_date),
+        'next_earnings_date': str(next_earnings) if next_earnings else None,
+        'earnings_window_end': str(earnings_window_end) if earnings_window_end else None,
+        'days_to_earnings': int(days_to_earnings) if days_to_earnings is not None else None,
+        'ex_dividend_date': str(ex_div_dt) if ex_div_dt else None,
+        'days_to_ex_dividend': int(days_to_ex_div) if days_to_ex_div is not None else None,
+        'dividend_date': str(div_dt) if div_dt else None,
+        'eps_estimate_avg': round(float(eps_avg), 3) if isinstance(eps_avg, (int, float)) else None,
+        'revenue_estimate_avg': int(rev_avg) if isinstance(rev_avg, (int, float)) else None,
+    }
+
+
 def classify_headline_events(symbol: str, headlines: list[dict]) -> list[dict]:
     """Deterministically flag material corporate/market events and severity from headlines."""
     clean_sym = symbol.strip().upper()
@@ -96,7 +190,6 @@ def classify_headline_events(symbol: str, headlines: list[dict]) -> list[dict]:
         blob = f"{title} {summary}".lower()
         for pattern, kind, severity, adverse in HEADLINE_EVENT_RULES:
             if re.search(pattern, blob):
-                # Check if a generic earnings/management match actually contains strong negative words
                 is_neg = adverse or any(
                     w in blob for w in ('miss', 'plunge', 'resigns', 'investigation', 'cut', 'warning', 'slump')
                 )
@@ -198,6 +291,8 @@ def _deterministic_synthesis(
     headlines: list[dict],
     fundamentals: dict,
     event_flags: list[dict],
+    calendar: dict,
+    risk_cfg: dict,
 ) -> dict:
     pos_hits = 0
     neg_hits = 0
@@ -238,6 +333,28 @@ def _deterministic_synthesis(
 
     catalysts = []
     risks = []
+
+    days_to_earn = calendar.get('days_to_earnings')
+    next_earn = calendar.get('next_earnings_date')
+    block_earn_days = int(risk_cfg.get('block_before_earnings_days', 3))
+    warn_earn_days = int(risk_cfg.get('warn_before_earnings_days', 7))
+    warn_ex_div_days = int(risk_cfg.get('warn_before_ex_dividend_days', 3))
+
+    if days_to_earn is not None and 0 <= int(days_to_earn) <= block_earn_days:
+        risks.append(
+            f"Imminent quarterly earnings on {next_earn} ({days_to_earn} day(s) away) — severe binary gap risk."
+        )
+    elif days_to_earn is not None and block_earn_days < int(days_to_earn) <= warn_earn_days:
+        risks.append(
+            f"Upcoming quarterly earnings on {next_earn} ({days_to_earn} days away) — monitor overnight gap risk."
+        )
+
+    days_to_ex_div = calendar.get('days_to_ex_dividend')
+    ex_div_date = calendar.get('ex_dividend_date')
+    if days_to_ex_div is not None and 0 <= int(days_to_ex_div) <= warn_ex_div_days:
+        risks.append(
+            f"Ex-dividend date on {ex_div_date} ({days_to_ex_div} day(s) away) — open price adjusts down by dividend."
+        )
 
     for af in adverse_high[:2]:
         risks.append(f"High-severity {af['kind']} flag: {af['summary']}")
@@ -281,9 +398,11 @@ def _deterministic_synthesis(
     sector = fundamentals.get('sector')
     sector_label = f" ({sector})" if sector else ''
     flag_note = f", {len(event_flags)} event flag(s) ({len(adverse_high)} high-severity risk)" if event_flags else ''
+    earn_note = f", next earnings {next_earn} ({days_to_earn}d)" if next_earn else ''
     summary = (
         f"{company_name}{sector_label} carries a {sentiment.lower()} research assessment (score {score:+.2f}) "
-        f"with {len(headlines)} recent news item(s){flag_note}, {mom:+.2f}% 20-day momentum, and {vol_pct:.1f}% annualized volatility."
+        f"with {len(headlines)} recent news item(s){flag_note}{earn_note}, "
+        f"{mom:+.2f}% 20-day momentum, and {vol_pct:.1f}% annualized volatility."
     )
 
     return {
@@ -303,9 +422,11 @@ class ResearchAgent:
         symbol = ticker.strip().upper()
         raw_news = []
         raw_info = {}
+        raw_calendar = None
         feed_notes = []
         settings = load_settings()
         lookback_days = int(settings.get('research', {}).get('news_lookback_days', 3))
+        risk_cfg = settings.get('risk', {})
 
         try:
             tkr = yf.Ticker(symbol)
@@ -322,6 +443,13 @@ class ResearchAgent:
                     raw_info = info_attr
             except Exception as exc:
                 feed_notes.append(f'Company metadata unavailable ({type(exc).__name__})')
+            try:
+                if hasattr(tkr, 'get_calendar'):
+                    raw_calendar = tkr.get_calendar()
+                else:
+                    raw_calendar = getattr(tkr, 'calendar', None)
+            except Exception as exc:
+                feed_notes.append(f'Calendar unavailable ({type(exc).__name__})')
         except Exception as exc:
             feed_notes.append(f'Ticker metadata lookup skipped ({type(exc).__name__})')
 
@@ -340,10 +468,12 @@ class ResearchAgent:
             if known_sec != 'Unknown':
                 fundamentals['sector'] = known_sec
 
+        as_of_dt = _coerce_to_date(market.get('as_of'))
+        calendar = extract_calendar_events(raw_calendar, raw_info, as_of_date=as_of_dt)
+
         event_flags = classify_headline_events(symbol, headlines)
         flag_source = 'keywords'
 
-        # When headlines exist and an Anthropic tool-capable key is configured, refine event flags via schema
         if headlines and self.llm_config and self.llm_config.provider == 'anthropic':
             flag_sys = (
                 'You are a financial news analyst on a research team. '
@@ -369,12 +499,30 @@ class ResearchAgent:
                     event_flags = parsed_flags
                     flag_source = tool_mode
 
-        baseline = _deterministic_synthesis(symbol, market, headlines, fundamentals, event_flags)
+        # Append calendar-derived scheduled event flags (upcoming earnings / ex-dividend)
+        days_to_earn = calendar.get('days_to_earnings')
+        block_earn = int(risk_cfg.get('block_before_earnings_days', 3))
+        warn_earn = int(risk_cfg.get('warn_before_earnings_days', 7))
+        if days_to_earn is not None and 0 <= int(days_to_earn) <= warn_earn:
+            cal_sev = 'high' if int(days_to_earn) <= block_earn else 'medium'
+            cal_summary = f"Scheduled earnings release on {calendar['next_earnings_date']} ({days_to_earn}d away)"
+            event_flags.append({
+                'symbol': symbol,
+                'kind': 'earnings',
+                'severity': cal_sev,
+                'adverse': False,
+                'summary': cal_summary,
+                'headline': cal_summary,
+            })
+
+        baseline = _deterministic_synthesis(
+            symbol, market, headlines, fundamentals, event_flags, calendar, risk_cfg
+        )
 
         system_prompt = (
             'You are the Research (AI) Agent in a strictly educational, paper-only stock analysis workflow. '
             'Agents only suggest; humans decide and trade manually. Never recommend automated execution or guarantee returns. '
-            'Only report facts stated in the provided snapshot and headlines. '
+            'Only report facts stated in the provided snapshot, calendar, and headlines. '
             'Return ONLY valid JSON with keys: sentiment (BULLISH, NEUTRAL, or BEARISH), sentiment_score (float -1.0 to 1.0), '
             'catalysts (list of up to 4 short strings), risks (list of up to 4 short strings), summary (2-3 plain-English sentences).'
         )
@@ -382,6 +530,7 @@ class ResearchAgent:
             f"Ticker: {symbol}\n"
             f"Market snapshot: {market}\n"
             f"Fundamentals: {fundamentals}\n"
+            f"Corporate calendar: {calendar}\n"
             f"Recent headlines: {[h['title'] for h in headlines]}\n"
             f"Structured event flags: {event_flags}\n"
         )
@@ -416,6 +565,7 @@ class ResearchAgent:
             'risks': risks,
             'summary': summary,
             'headlines': headlines,
+            'calendar': calendar,
             'event_flags': event_flags,
             'high_severity_flags': high_severity_flags,
             'flag_source': flag_source,

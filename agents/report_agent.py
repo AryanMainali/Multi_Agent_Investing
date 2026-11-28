@@ -40,6 +40,21 @@ def _build_deterministic_markdown(
         else '- No high-severity adverse news events flagged in recent headlines.'
     )
 
+    cal = research.get('calendar') or {}
+    cal_items = []
+    if cal.get('next_earnings_date'):
+        eps_str = f", consensus EPS ${cal['eps_estimate_avg']:.2f}" if cal.get('eps_estimate_avg') is not None else ''
+        cal_items.append(
+            f"- **Next Scheduled Earnings:** {cal['next_earnings_date']} "
+            f"({cal.get('days_to_earnings')} calendar day(s) away{eps_str})"
+        )
+    if cal.get('ex_dividend_date'):
+        cal_items.append(
+            f"- **Upcoming Ex-Dividend Date:** {cal['ex_dividend_date']} "
+            f"({cal.get('days_to_ex_dividend')} calendar day(s) away — open price adjusts down by dividend)"
+        )
+    calendar_section = '\n'.join(cal_items) + '\n' if cal_items else ''
+
     ml_info = strategy_idea.get('ml_forecast')
     if isinstance(ml_info, dict) and ml_info.get('available'):
         ml_line = (
@@ -70,7 +85,8 @@ def _build_deterministic_markdown(
         f"- **Research Summary:** {research.get('summary', '')}\n\n"
         f"#### Supporting Catalysts & Flagged Headlines\n"
         f"{catalyst_bullets}\n"
-        f"{flag_bullets}\n\n"
+        f"{flag_bullets}\n"
+        f"{calendar_section}\n"
         f"#### Risk-Gated Position Plan (Paper / Manual Reference)\n"
         f"- **Reference Entry (last daily close):** ${price:,.2f} *(evaluate against next session's live open)*\n"
         f"- **Suggested Max Size:** {shares} whole share(s) (${notional:,.2f} notional; cap {risk_gate['max_allocation_pct']:g}%)\n"

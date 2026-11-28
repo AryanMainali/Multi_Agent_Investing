@@ -12,7 +12,7 @@ import requests
 import yfinance as yf
 
 from agents.monitor_agent import MonitorAgent, check_agent_heartbeats, send_telegram_alert
-from agents.research_agent import classify_headline_events
+from agents.research_agent import classify_headline_events, extract_calendar_events
 from agents.risk_agent import evaluate_proposal_rules, get_risk_policy
 from core.config import EnvConfig, load_env, load_settings
 from core.llm import LLMConfig, call_structured_tool
@@ -304,3 +304,95 @@ def test_anthropic_structured_tool_and_telegram_alert_mock(monkeypatch):
         ),
     )
     assert sent is True
+
+
+def test_upcoming_earnings_blackout_and_ex_dividend_warnings(monkeypatch, tmp_path):
+    # 1. Pure calendar parser handles Yahoo Finance calendar dicts & epoch fallbacks
+    ref = date(2026, 11, 10)
+    cal = extract_calendar_events(
+        raw_calendar={
+            'Earnings Date': [date(2026, 11, 12), date(2026, 11, 16)],
+            'Ex-Dividend Date': date(2026, 11, 11),
+            'Dividend Date': date(2026, 11, 25),
+            'Earnings Average': 2.35,
+            'Revenue Average': 94_500_000_000,
+        },
+        raw_info={},
+        as_of_date=ref,
+    )
+    assert cal['next_earnings_date'] == '2026-11-12'
+    assert cal['earnings_window_end'] == '2026-11-16'
+    assert cal['days_to_earnings'] == 2
+    assert cal['ex_dividend_date'] == '2026-11-11'
+    assert cal['days_to_ex_dividend'] == 1
+    assert cal['eps_estimate_avg'] == 2.35
+
+    # 2. Imminent earnings (2 days away <= 3d blackout) automatically blocks Risk Gate even on a strong uptrend!
+    dates = pd.bdate_range('2026-03-02', periods=180, tz='America/New_York')
+    t = np.arange(180, dtype=float)
+    close = 120.0 + 0.45 * t + 1.5 * np.sin(t / 4.0)
+    bars = pd.DataFrame(
+        {'Open': close - 0.3, 'High': close + 1.0, 'Low': close - 0.9, 'Close': close, 'Volume': 40_000_000},
+        index=dates,
+    )
+    last_bar_date = bars.index[-1].date()
+
+    class ImminentEarningsTicker:
+        def __init__(self, symbol):
+            self.info = {'shortName': 'NVDA Corp', 'sector': 'Technology', 'trailingPE': 28.0}
+
+        def history(self, period='2y', interval='1d', auto_adjust=True):
+            return bars
+
+        def get_news(self, count=6):
+            return [{'title': 'NVDA demand surges on data center growth', 'publisher': 'Reuters'}]
+
+        def get_calendar(self):
+            return {'Earnings Date': [last_bar_date + timedelta(days=2)], 'Earnings Average': 0.89}
+
+    monkeypatch.setattr(yf, 'Ticker', ImminentEarningsTicker)
+    db_block = tmp_path / 'earn_block.db'
+    _, blocked_res = run_suggestion_workflow(
+        ticker='NVDA',
+        bankroll=25000.0,
+        policy=get_risk_policy('medium'),
+        db_path=db_block,
+    )
+    assert blocked_res['outcome'] == 'DROPPED_BY_RISK_GATE'
+    assert blocked_res['risk']['passed'] is False
+    assert any('Upcoming earnings blackout' in r for r in blocked_res['risk']['drop_reasons'])
+
+    # 3. Earnings 5 days away (outside 3d blackout, inside 7d warning) + Ex-Dividend 2 days away ->
+    #    passes Risk Gate, includes calendar dates in Report, and surfaces Monitor warnings!
+    class ApproachingCalendarTicker:
+        def __init__(self, symbol):
+            self.info = {'shortName': 'MSFT Corp', 'sector': 'Technology', 'trailingPE': 26.0}
+
+        def history(self, period='2y', interval='1d', auto_adjust=True):
+            return bars
+
+        def get_news(self, count=6):
+            return [{'title': 'MSFT cloud revenue beats estimates on strong growth', 'publisher': 'Yahoo Finance'}]
+
+        def get_calendar(self):
+            return {
+                'Earnings Date': [last_bar_date + timedelta(days=5)],
+                'Ex-Dividend Date': last_bar_date + timedelta(days=2),
+                'Earnings Average': 3.12,
+            }
+
+    monkeypatch.setattr(yf, 'Ticker', ApproachingCalendarTicker)
+    db_warn = tmp_path / 'earn_warn.db'
+    _, warn_res = run_suggestion_workflow(
+        ticker='MSFT',
+        bankroll=25000.0,
+        policy=get_risk_policy('medium'),
+        db_path=db_warn,
+    )
+    assert warn_res['outcome'] == 'SUGGESTION_READY'
+    assert warn_res['risk']['passed'] is True
+    assert 'Next Scheduled Earnings' in warn_res['report']['markdown_report']
+    assert 'Upcoming Ex-Dividend Date' in warn_res['report']['markdown_report']
+    assert any('Approaching quarterly earnings' in w for w in warn_res['monitor']['warnings'])
+    assert any('Ex-dividend date' in w for w in warn_res['monitor']['warnings'])
+
