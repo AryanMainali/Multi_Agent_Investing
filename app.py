@@ -28,7 +28,7 @@ from core.storage import (
     save_decision,
 )
 from core.strategies import STRATEGIES
-from core.workflow import run_suggestion_workflow
+from core.workflow import ensure_suggestion_report, run_suggestion_workflow
 
 st.set_page_config(page_title='Stock Multi-Agent Lab', page_icon='📈', layout='wide')
 
@@ -47,14 +47,27 @@ RISK_DESCRIPTIONS = {
 }
 
 SCAN_SCOPE_LABELS = [
-    'S&P 100 (Fast ~5s)',
-    'Full S&P 500 (~20–30s)',
+    'S&P 100',
+    'S&P 500',
 ]
 
 NAME_TO_STRATEGY_KEY = {spec.name: key for key, spec in STRATEGIES.items()}
 ALL_STRATEGY_NAMES = list(NAME_TO_STRATEGY_KEY.keys())
 ACTIVE_STRATEGY_NAMES = [spec.name for spec in STRATEGIES.values() if spec.uses_risk_policy]
 TOP_K_SHORTLIST = 5
+
+
+def _fmt_compact_dollars(val: float | int | None) -> str:
+    if not isinstance(val, (int, float)):
+        return 'N/A'
+    num = float(val)
+    if abs(num) >= 1e12:
+        return f'${num / 1e12:.2f}T'
+    if abs(num) >= 1e9:
+        return f'${num / 1e9:.2f}B'
+    if abs(num) >= 1e6:
+        return f'${num / 1e6:.2f}M'
+    return f'${num:,.0f}'
 
 
 def resolve_onboarding_policy(
@@ -96,13 +109,36 @@ def render_candidate_decision_workspace(
     mon = result['monitor']
     gate_passed = bool(risk['passed'])
     ml_f = strat.get('ml_forecast')
+    fund = res.get('fundamentals') or {}
+    full_name = str(fund.get('companyName') or fund.get('shortName') or '').strip()
+    sector_name = str(fund.get('sector') or risk['sector'] or 'Unknown').strip()
+    industry_name = str(fund.get('industry') or '').strip()
+    company_summary = str(fund.get('companySummary') or '').strip()
 
-    st.subheader(f"Candidate Brief — {ticker} ({risk['sector']})")
+    title_suffix = f" · {full_name}" if (full_name and full_name.upper() != ticker.upper()) else ''
+    st.subheader(f"Candidate Brief — {ticker}{title_suffix}")
 
-    if result['outcome'] == 'SUGGESTION_READY' and result['report'] is not None:
-        st.success(f"Risk Gate PASSED — {result['report']['headline']}")
+    meta_badges = [f"**Sector:** {sector_name}"]
+    if industry_name:
+        meta_badges.append(f"**Industry:** {industry_name}")
+    if isinstance(fund.get('marketCap'), (int, float)):
+        meta_badges.append(f"**Market Cap:** {_fmt_compact_dollars(fund['marketCap'])}")
+    st.caption(' · '.join(meta_badges))
+    if company_summary:
+        st.markdown(f"*{company_summary}*")
+
+    if result['outcome'] == 'SUGGESTION_READY':
+        headline_str = (
+            result['report']['headline']
+            if result.get('report') is not None
+            else (
+                f"Suggest Paper Long {ticker}: up to {risk['shares']} share(s) "
+                f"(${risk['notional']:,.2f}) | Stop ${risk['stop_price']:,.2f}"
+            )
+        )
+        st.success(f'Risk Gate PASSED — {headline_str}')
     else:
-        st.warning(f"Risk Gate DROPPED {ticker} — Rejected before report generation and logged to SQLite.")
+        st.warning(f'Risk Gate DROPPED {ticker} — Rejected before report generation and logged to SQLite.')
 
     left_col, right_col = st.columns([1.45, 1.0], gap='large')
 
@@ -243,11 +279,11 @@ def render_candidate_decision_workspace(
 
     with st.expander(f'Inspect Full AI Report & Upstream Agent Details ({ticker})', expanded=False):
         insp_rep, insp_mkt, insp_res, insp_strat, insp_risk = st.tabs([
-            '5. Full Plain-English Report',
-            '1. Market Data',
-            '2. Research & News Flags',
-            '3. Strategy & ML Votes',
-            '4. Risk Gate Checks',
+            'Full Plain-English Report',
+            'Market Data',
+            'Research & News',
+            'Strategy & ML Votes',
+            'Risk Gate Checks',
         ])
 
         with insp_rep:
@@ -258,35 +294,131 @@ def render_candidate_decision_workspace(
                 st.info('No Report (AI) brief was generated because the candidate was rejected by the Risk Gate.')
 
         with insp_mkt:
-            st.write(f"Validated **{len(data)}** daily OHLCV bars from Yahoo Finance through **{result['as_of']}**.")
-            st.json(mkt)
+            st.caption(f"Validated **{len(data)}** daily OHLCV bars from Yahoo Finance through **{result['as_of']}**.")
+            mkt_rows = [
+                {'Metric': 'Last Close', 'Value': f"${mkt['price']:,.2f}"},
+                {'Metric': '20-Day / 50-Day SMA', 'Value': f"${mkt['sma_20']:,.2f} / ${mkt['sma_50']:,.2f}"},
+                {'Metric': 'Trend Regime', 'Value': f"{mkt['trend']} (prev: {mkt['previous_trend']})"},
+                {
+                    'Metric': 'Crossover Today',
+                    'Value': 'Bullish Cross Up' if mkt['cross_up_today'] else ('Bearish Cross Down' if mkt['cross_down_today'] else 'None'),
+                },
+                {'Metric': '20-Day Momentum', 'Value': f"{mkt['momentum_20_pct']:+.2f}%"},
+                {'Metric': '20-Day Annualized Volatility', 'Value': f"{mkt['volatility_20_pct']:.2f}%"},
+                {
+                    'Metric': 'Relative Volume (vs. 20d Avg)',
+                    'Value': f"{mkt['volume_ratio']:.2f}x ({'Strong' if mkt['passes_volume_filter'] else 'Light'})",
+                },
+            ]
+            st.dataframe(pd.DataFrame(mkt_rows), width='stretch', hide_index=True)
 
         with insp_res:
+            fund = res.get('fundamentals') or {}
+            if fund.get('companySummary'):
+                st.markdown(f"**Company Overview:** {fund['companySummary']}")
             st.write(res['summary'])
-            if res.get('calendar') and (res['calendar'].get('next_earnings_date') or res['calendar'].get('ex_dividend_date')):
+
+            if fund:
+                st.markdown('**Company Fundamentals**')
+                fund_rows = []
+                comp_label = fund.get('companyName') or fund.get('shortName')
+                if comp_label:
+                    fund_rows.append({'Field': 'Company Name', 'Value': str(comp_label)})
+                if fund.get('sector'):
+                    fund_rows.append({'Field': 'Sector', 'Value': str(fund['sector'])})
+                if fund.get('industry'):
+                    fund_rows.append({'Field': 'Industry', 'Value': str(fund['industry'])})
+                if isinstance(fund.get('marketCap'), (int, float)):
+                    fund_rows.append({'Field': 'Market Cap', 'Value': _fmt_compact_dollars(fund['marketCap'])})
+                if isinstance(fund.get('trailingPE'), (int, float)):
+                    fwd_str = f" (Forward {fund['forwardPE']:.1f}x)" if isinstance(fund.get('forwardPE'), (int, float)) else ''
+                    fund_rows.append({'Field': 'P/E Ratio (Trailing)', 'Value': f"{fund['trailingPE']:.2f}x{fwd_str}"})
+                if isinstance(fund.get('beta'), (int, float)):
+                    fund_rows.append({'Field': 'Beta', 'Value': f"{fund['beta']:.2f}"})
+                if isinstance(fund.get('fiftyTwoWeekLow'), (int, float)) and isinstance(fund.get('fiftyTwoWeekHigh'), (int, float)):
+                    fund_rows.append({
+                        'Field': '52-Week Range',
+                        'Value': f"${fund['fiftyTwoWeekLow']:,.2f} – ${fund['fiftyTwoWeekHigh']:,.2f}",
+                    })
+                if fund_rows:
+                    st.dataframe(pd.DataFrame(fund_rows), width='stretch', hide_index=True)
+
+            cal_info = res.get('calendar') or {}
+            if cal_info.get('next_earnings_date') or cal_info.get('ex_dividend_date'):
                 st.markdown('**Corporate Calendar (Earnings & Dividends)**')
-                st.json(res['calendar'])
+                cal_rows = []
+                if cal_info.get('next_earnings_date'):
+                    win_end = f" to {cal_info['earnings_window_end']}" if cal_info.get('earnings_window_end') else ''
+                    cal_rows.append({
+                        'Event': 'Next Earnings Date',
+                        'Schedule': f"{cal_info['next_earnings_date']}{win_end} ({cal_info['days_to_earnings']} days away)",
+                    })
+                if cal_info.get('eps_estimate_avg') is not None:
+                    cal_rows.append({'Event': 'Consensus EPS Estimate', 'Schedule': f"${cal_info['eps_estimate_avg']:.2f}"})
+                if cal_info.get('revenue_estimate_avg') is not None:
+                    cal_rows.append({'Event': 'Consensus Revenue Estimate', 'Schedule': _fmt_compact_dollars(cal_info['revenue_estimate_avg'])})
+                if cal_info.get('ex_dividend_date'):
+                    cal_rows.append({
+                        'Event': 'Ex-Dividend Date',
+                        'Schedule': f"{cal_info['ex_dividend_date']} ({cal_info['days_to_ex_dividend']} days away)",
+                    })
+                if cal_info.get('dividend_date'):
+                    cal_rows.append({'Event': 'Dividend Pay Date', 'Schedule': str(cal_info['dividend_date'])})
+                st.dataframe(pd.DataFrame(cal_rows), width='stretch', hide_index=True)
+
             if res.get('event_flags'):
                 st.markdown('**Structured News Event Flags**')
-                st.dataframe(pd.DataFrame(res['event_flags']), width='stretch', hide_index=True)
+                clean_flags = [
+                    {
+                        'Category': str(f['kind']).replace('_', ' ').title(),
+                        'Severity': str(f['severity']).upper(),
+                        'Risk Impact': 'Adverse' if f.get('adverse') else 'Neutral / Routine',
+                        'Headline Summary': f['summary'],
+                    }
+                    for f in res['event_flags']
+                ]
+                st.dataframe(pd.DataFrame(clean_flags), width='stretch', hide_index=True)
+
             if res['headlines']:
                 st.markdown('**Recent Headlines**')
-                st.dataframe(pd.DataFrame(res['headlines']), width='stretch', hide_index=True)
-            if res['fundamentals']:
-                st.json(res['fundamentals'])
+                clean_headlines = [
+                    {
+                        'Headline': h['title'],
+                        'Source': h.get('publisher', 'Yahoo Finance'),
+                        'Published': h.get('published_at', '')[:16].replace('T', ' '),
+                    }
+                    for h in res['headlines']
+                ]
+                st.dataframe(pd.DataFrame(clean_headlines), width='stretch', hide_index=True)
 
         with insp_strat:
             if isinstance(ml_f, dict) and ml_f.get('available'):
                 st.caption(
-                    f"Walk-Forward {ml_f['horizon_days']}d Logistic Model: P(up)={ml_f['p_up']:.1%}, "
-                    f"held-out accuracy={ml_f['backtest_accuracy']:.1%} over {ml_f['test_window']} bars "
+                    f"Walk-Forward {ml_f['horizon_days']}d Logistic Model: P(up) = **{ml_f['p_up']:.1%}**, "
+                    f"held-out accuracy = **{ml_f['backtest_accuracy']:.1%}** over {ml_f['test_window']} bars "
                     f"({ml_f['train_samples']} training rows)."
                 )
-            votes_df = pd.DataFrame(list(strat['strategy_votes'].values()))
-            st.dataframe(votes_df, width='stretch', hide_index=True)
+            clean_votes = [
+                {
+                    'Strategy': v['strategy_name'],
+                    'Current Stance': str(v['stance']).replace('_', ' ').title(),
+                    'Fresh Entry Today': 'Yes' if v['entry_signal_today'] else 'No',
+                    'Exit Signal Today': 'Yes' if v['exit_signal_today'] else 'No',
+                }
+                for v in strat['strategy_votes'].values()
+            ]
+            st.dataframe(pd.DataFrame(clean_votes), width='stretch', hide_index=True)
 
         with insp_risk:
-            st.dataframe(pd.DataFrame(risk['gate_checks']), width='stretch', hide_index=True)
+            clean_checks = [
+                {
+                    'Risk Rule': c['check'],
+                    'Result': 'PASS' if c['passed'] else 'BLOCKED',
+                    'Details': c['detail'],
+                }
+                for c in risk['gate_checks']
+            ]
+            st.dataframe(pd.DataFrame(clean_checks), width='stretch', hide_index=True)
 
 
 def render_backtest_lab_tab(
@@ -603,14 +735,41 @@ def render_monitor_and_logs_tab(result: dict | None) -> None:
                 st.warning(w)
             for err in mon['critical_errors']:
                 st.error(err)
-            checks_rows = [{'Stage': stage, **details} for stage, details in mon['agent_checks'].items()]
+            stage_labels = {
+                '1_market_data': 'Market Data',
+                '2_research_ai': 'Research (AI)',
+                '3_strategy': 'Strategy',
+                '4_risk_gate': 'Risk Gate',
+                '5_report_ai': 'Report (AI)',
+            }
+            checks_rows = []
+            for stage, details in mon['agent_checks'].items():
+                summary_bits = [
+                    f"{k.replace('_', ' ')}: {v}"
+                    for k, v in details.items()
+                    if k != 'status' and v is not None
+                ]
+                checks_rows.append({
+                    'Stage': stage_labels.get(stage, stage),
+                    'Status': details.get('status', 'OK'),
+                    'Verification Details': ' · '.join(summary_bits),
+                })
             st.dataframe(pd.DataFrame(checks_rows), width='stretch', hide_index=True)
 
     with top_right:
         st.markdown('#### Agent Pipeline Heartbeats')
         beats = list_heartbeats()
         if beats:
-            st.dataframe(pd.DataFrame(beats), width='stretch', hide_index=True)
+            clean_beats = [
+                {
+                    'Agent': str(b['agent']).replace('_', ' ').title(),
+                    'Status': str(b['status']).upper(),
+                    'Last Run (UTC)': str(b['last_run_utc'])[:19].replace('T', ' '),
+                    'Latest Activity': b['detail'],
+                }
+                for b in beats
+            ]
+            st.dataframe(pd.DataFrame(clean_beats), width='stretch', hide_index=True)
         else:
             st.caption('No agent heartbeats recorded yet.')
 
@@ -700,7 +859,7 @@ if not st.session_state.onboarding_complete:
             'Market scan universe',
             options=SCAN_SCOPE_LABELS,
             index=default_scope_idx,
-            help='Scan S&P 100 liquid leaders quickly by default, or scan all ~500 S&P 500 stocks.',
+            help='Choose S&P 100 liquid leaders or all ~500 S&P 500 stocks.',
         )
 
     risk_choice = st.radio(
@@ -1003,12 +1162,21 @@ with tab_discover:
             )
 
             sel_col, ldr_col = st.columns([2.2, 1.0])
-            candidate_options = [
-                f"{c['ticker']} ({c['workflow']['risk']['sector']}) — "
-                f"{'PASSED' if c['workflow']['risk']['passed'] else 'DROPPED'} "
-                f"(${c['workflow']['market']['price']:.2f} | Conviction {c['workflow']['strategy']['conviction_score']:+d}/5)"
-                for c in scan_res['candidates']
-            ]
+            def _format_candidate_option(c: dict) -> str:
+                wf = c['workflow']
+                c_fund = wf['research'].get('fundamentals') or {}
+                c_name = str(c_fund.get('companyName') or c_fund.get('shortName') or '').strip()
+                c_sec = wf['risk']['sector']
+                c_ind = str(c_fund.get('industry') or '').strip()
+                sec_part = f"{c_sec} · {c_ind}" if c_ind else c_sec
+                name_part = f" — {c_name}" if (c_name and c_name.upper() != c['ticker'].upper()) else ''
+                status_part = 'PASSED' if wf['risk']['passed'] else 'DROPPED'
+                return (
+                    f"{c['ticker']}{name_part} ({sec_part}) — {status_part} "
+                    f"(${wf['market']['price']:.2f} | Conviction {wf['strategy']['conviction_score']:+d}/5)"
+                )
+
+            candidate_options = [_format_candidate_option(c) for c in scan_res['candidates']]
             with sel_col:
                 selected_candidate_label = st.selectbox(
                     'Select shortlisted candidate to review',
@@ -1031,6 +1199,16 @@ with tab_discover:
             chosen_candidate = scan_res['candidates'][chosen_idx]
             active_data = chosen_candidate['data']
             active_result = chosen_candidate['workflow']
+
+            if active_result['risk']['passed'] and active_result.get('report') is None:
+                with st.spinner(f"Generating AI suggestion report for {active_result['ticker']}..."):
+                    ensure_suggestion_report(
+                        df=active_data,
+                        workflow_result=active_result,
+                        bankroll=bankroll,
+                        policy=policy,
+                        llm_config=llm_cfg,
+                    )
 
             st.divider()
             render_candidate_decision_workspace(

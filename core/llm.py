@@ -30,9 +30,26 @@ DEFAULT_MODELS = {
 GEMINI_FALLBACK_MODELS = (
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
-    'gemini-flash-latest',
-    'gemini-2.0-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
 )
+
+RETIRED_GEMINI_PREFIXES = (
+    'gemini-1.0',
+    'gemini-1.5',
+    'gemini-2.0',
+)
+
+
+def _normalize_gemini_model(model: str | None) -> str:
+    """Strip optional 'models/' prefix and upgrade retired Gemini 1.x/2.0 model IDs to gemini-2.5-flash."""
+    cleaned = (model or '').strip()
+    if cleaned.startswith('models/'):
+        cleaned = cleaned[len('models/'):]
+    if not cleaned or cleaned.startswith(RETIRED_GEMINI_PREFIXES):
+        return DEFAULT_MODELS['gemini']
+    return cleaned
 
 
 def _extract_http_error_detail(resp: requests.Response | None, exc: Exception) -> str:
@@ -62,7 +79,8 @@ def resolve_provider_and_key(config: LLMConfig | None = None) -> tuple[str | Non
         return None, None, None
 
     anthropic_default = (os.environ.get('CLAUDE_MODEL') or '').strip() or DEFAULT_MODELS['anthropic']
-    gemini_default = (os.environ.get('GEMINI_MODEL') or '').strip() or DEFAULT_MODELS['gemini']
+    raw_gemini_env = (os.environ.get('GEMINI_MODEL') or '').strip()
+    gemini_default = _normalize_gemini_model(raw_gemini_env) if raw_gemini_env else DEFAULT_MODELS['gemini']
     defaults = {
         **DEFAULT_MODELS,
         'anthropic': anthropic_default,
@@ -78,7 +96,8 @@ def resolve_provider_and_key(config: LLMConfig | None = None) -> tuple[str | Non
         key = (cfg.api_key or os.environ.get(env_map[cfg.provider], '')).strip()
         if not key:
             return None, None, None
-        return cfg.provider, key, cfg.model or defaults[cfg.provider]
+        chosen = _normalize_gemini_model(cfg.model) if (cfg.provider == 'gemini' and cfg.model) else (cfg.model or defaults[cfg.provider])
+        return cfg.provider, key, chosen
 
     for provider, env_var in (
         ('openai', 'OPENAI_API_KEY'),
@@ -87,7 +106,8 @@ def resolve_provider_and_key(config: LLMConfig | None = None) -> tuple[str | Non
     ):
         key = (cfg.api_key or os.environ.get(env_var, '')).strip()
         if key:
-            return provider, key, cfg.model or defaults[provider]
+            chosen = _normalize_gemini_model(cfg.model) if (provider == 'gemini' and cfg.model) else (cfg.model or defaults[provider])
+            return provider, key, chosen
 
     return None, None, None
 
@@ -101,13 +121,14 @@ def _call_gemini_with_fallbacks(
     allow_model_cascade: bool = True,
 ) -> tuple[str | None, str]:
     """Call Google Gemini generateContent with automatic model cascade on 404/429 and header auth."""
-    models_to_try = [preferred_model]
+    models_to_try = [_normalize_gemini_model(preferred_model)]
     if allow_model_cascade:
         for candidate in GEMINI_FALLBACK_MODELS:
             if candidate not in models_to_try:
                 models_to_try.append(candidate)
 
     last_resp: requests.Response | None = None
+    rate_limit_resp: requests.Response | None = None
     last_exc: Exception | None = None
 
     for idx, mdl in enumerate(models_to_try):
@@ -126,10 +147,12 @@ def _call_gemini_with_fallbacks(
                 },
                 timeout=timeout,
             )
+            if resp.status_code == 429:
+                rate_limit_resp = resp
             if resp.status_code in (404, 429, 503) and idx < len(models_to_try) - 1:
                 last_resp = resp
                 if resp.status_code in (429, 503):
-                    time.sleep(0.8)
+                    time.sleep(0.6)
                 continue
             resp.raise_for_status()
             candidates = resp.json().get('candidates') or []
@@ -139,16 +162,21 @@ def _call_gemini_with_fallbacks(
             text = '\n'.join(p.get('text', '') for p in parts if isinstance(p, dict)).strip()
             return (text or None), f'llm:gemini:{mdl}'
         except requests.HTTPError as http_err:
-            last_resp = http_err.response if http_err.response is not None else last_resp
+            err_resp = http_err.response
+            if err_resp is not None and err_resp.status_code == 429:
+                rate_limit_resp = err_resp
+            last_resp = err_resp if err_resp is not None else last_resp
             last_exc = http_err
-            # Non-retriable auth/key errors (400 invalid key, 403 forbidden) stop immediately
+            # Non-retriable auth/key errors (400 invalid key, 401/403 forbidden) stop immediately
             if last_resp is not None and last_resp.status_code in (400, 401, 403):
                 break
         except Exception as exc:
             last_exc = exc
             break
 
-    detail = _extract_http_error_detail(last_resp, last_exc or RuntimeError('GeminiError'))
+    # Prefer reporting 429 quota exhaustion over a secondary fallback 404 if rate-limiting triggered the cascade
+    report_resp = rate_limit_resp if (rate_limit_resp is not None and last_resp is not None and last_resp.status_code == 404) else last_resp
+    detail = _extract_http_error_detail(report_resp, last_exc or RuntimeError('GeminiError'))
     return None, f'deterministic_synthesis (LLM fallback: {detail})'
 
 
@@ -208,14 +236,13 @@ def generate_text(
             return (text or None), f'llm:anthropic:{model}'
 
         if provider == 'gemini':
-            explicit_custom = bool(config and config.model)
             return _call_gemini_with_fallbacks(
                 key=key,
                 preferred_model=model,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 timeout=timeout,
-                allow_model_cascade=not explicit_custom,
+                allow_model_cascade=True,
             )
 
     except requests.HTTPError as http_err:

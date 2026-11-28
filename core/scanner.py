@@ -22,7 +22,7 @@ from core.indicators import enrich
 from core.llm import LLMConfig
 from core.strategies import STRATEGIES
 from core.universe import get_known_sector, get_universe_tickers
-from core.workflow import run_suggestion_workflow
+from core.workflow import ensure_suggestion_report, run_suggestion_workflow
 
 
 def extract_symbol_bars(batch_df: pd.DataFrame | None, symbol: str, batch_symbols: list[str]) -> pd.DataFrame | None:
@@ -272,6 +272,7 @@ def scan_market_and_suggest(
     open_tickers: set[str] | None = None,
     open_portfolio_risk: float = 0.0,
     sector_counts: dict[str, int] | None = None,
+    eager_report_limit: int = 1,
     progress_callback: Callable[[int, int, str], None] | None = None,
 ) -> dict:
     """End-to-end two-stage scanner: batch screen universe, then run 6-agent pipeline on diversified Top K."""
@@ -333,6 +334,7 @@ def scan_market_and_suggest(
                 already_held=(sym.upper() in held_set),
                 open_portfolio_risk=open_portfolio_risk,
                 sector_counts=active_sectors,
+                defer_report=True,
             )
             candidates.append({
                 'ticker': sym,
@@ -352,11 +354,38 @@ def scan_market_and_suggest(
         reverse=True,
     )
 
+    # Generate [5. Report (AI)] upfront ONLY for the top `eager_report_limit` passing candidate(s);
+    # remaining shortlisted candidates generate their report lazily if selected by the user.
+    generated_reports = 0
+    for item in candidates:
+        if generated_reports >= max(0, int(eager_report_limit)):
+            break
+        if item['workflow']['risk']['passed']:
+            if progress_callback:
+                progress_callback(
+                    len(top_rows),
+                    len(top_rows),
+                    f"Writing AI suggestion report for top pick {item['ticker']}...",
+                )
+            ensure_suggestion_report(
+                df=item['data'],
+                workflow_result=item['workflow'],
+                bankroll=bankroll,
+                policy=active_policy,
+                llm_config=llm_config,
+                db_path=db_path,
+                log_to_db=log_to_db,
+            )
+            generated_reports += 1
+
     summary_records = []
     passed_count = 0
     dropped_count = 0
     for c in candidates:
         wf = c['workflow']
+        fund = wf['research'].get('fundamentals') or {}
+        company_name = str(fund.get('companyName') or fund.get('shortName') or c['ticker'])
+        industry_name = str(fund.get('industry') or '—')
         passed = bool(wf['risk']['passed'])
         if passed:
             passed_count += 1
@@ -364,7 +393,9 @@ def scan_market_and_suggest(
             dropped_count += 1
         summary_records.append({
             'Ticker': c['ticker'],
+            'Company': company_name,
             'Sector': wf['risk']['sector'],
+            'Industry': industry_name,
             'Risk Gate': 'PASSED' if passed else 'DROPPED',
             'Close ($)': wf['market']['price'],
             'Max Shares': wf['risk']['shares'],

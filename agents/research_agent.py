@@ -207,7 +207,11 @@ def classify_headline_events(symbol: str, headlines: list[dict]) -> list[dict]:
     return flags
 
 
-def _fetch_optional_alpaca_headlines(symbol: str, lookback_days: int = 3) -> list[dict]:
+def _fetch_optional_alpaca_headlines(
+    symbol: str,
+    company_name: str | None = None,
+    lookback_days: int = 3,
+) -> list[dict]:
     """Read-only market news lookup if ALPACA_API_KEY & ALPACA_SECRET_KEY are set in .env."""
     env = load_env()
     if not env.alpaca_news_enabled:
@@ -220,55 +224,202 @@ def _fetch_optional_alpaca_headlines(symbol: str, lookback_days: int = 3) -> lis
                 'APCA-API-KEY-ID': env.alpaca_key or '',
                 'APCA-API-SECRET-KEY': env.alpaca_secret or '',
             },
-            params={'symbols': symbol, 'start': start_iso, 'limit': 6},
+            params={'symbols': symbol, 'start': start_iso, 'limit': 15},
             timeout=8.0,
         )
         resp.raise_for_status()
         news_items = resp.json().get('news', [])
-        out = []
+        raw_formatted = []
         for n in news_items:
             title = str(n.get('headline') or '').strip()
             if title:
-                out.append({
-                    'title': title,
-                    'summary': str(n.get('summary') or '')[:240],
-                    'publisher': str(n.get('source') or 'Alpaca News'),
-                    'published_at': str(n.get('created_at') or ''),
+                tagged_syms = [str(s).upper() for s in (n.get('symbols') or []) if s]
+                raw_formatted.append({
+                    'content': {
+                        'title': title,
+                        'summary': str(n.get('summary') or '')[:240],
+                        'pubDate': str(n.get('created_at') or ''),
+                        'provider': {'displayName': str(n.get('source') or 'Alpaca News')},
+                        'finance': {'stockTickers': [{'symbol': s} for s in tagged_syms]},
+                    }
                 })
-        return out
+        return _extract_headlines(raw_formatted, symbol=symbol, company_name=company_name, limit=6)
     except Exception:
         return []
 
 
-def _extract_headlines(raw_news: list | None, limit: int = 6) -> list[dict]:
+_CORP_STOPWORDS = {
+    'inc', 'corp', 'corporation', 'company', 'co', 'plc', 'ltd', 'limited',
+    'holdings', 'holding', 'group', 'international', 'the', 'and', 'class',
+    'common', 'stock', 'shares', 'new', 'trust', 'bancorp', 'financial',
+}
+
+_BRAND_ALIASES: dict[str, tuple[str, ...]] = {
+    'GOOGL': ('google', 'alphabet', 'youtube', 'waymo'),
+    'GOOG': ('google', 'alphabet', 'youtube', 'waymo'),
+    'META': ('meta', 'facebook', 'instagram', 'whatsapp'),
+    'CMCSA': ('comcast', 'xfinity', 'nbcuniversal', 'peacock'),
+    'DIS': ('disney', 'espn', 'hulu', 'pixar'),
+    'AMZN': ('amazon', 'aws'),
+    'AAPL': ('apple', 'iphone', 'ipad', 'macbook'),
+    'MSFT': ('microsoft', 'azure', 'xbox'),
+    'BRK-B': ('berkshire', 'buffett'),
+    'JPM': ('jpmorgan', 'jp morgan'),
+    'BAC': ('bank of america', 'bofa'),
+    'LLY': ('eli lilly', 'lilly', 'zepbound', 'mounjaro'),
+}
+
+_BROAD_ROUNDUP_PHRASES = (
+    'stock market today',
+    'dow jones futures',
+    's&p 500 futures',
+    'nasdaq futures',
+    'stocks making the biggest moves',
+    'top stocks to buy',
+    'stocks to watch today',
+)
+
+
+def _company_search_terms(symbol: str, company_name: str | None) -> list[str]:
+    terms: list[str] = []
+    clean_sym = symbol.strip().upper()
+    if clean_sym in _BRAND_ALIASES:
+        terms.extend(_BRAND_ALIASES[clean_sym])
+
+    if company_name:
+        cleaned = re.sub(r'[,\.\(\)&/]+', ' ', str(company_name).lower())
+        words = [w for w in cleaned.split() if len(w) >= 3 and w not in _CORP_STOPWORDS]
+        if words:
+            terms.append(words[0])
+            if len(words) >= 2:
+                terms.append(f'{words[0]} {words[1]}')
+    return list(dict.fromkeys(terms))
+
+
+def _mentions_stock_directly(text: str, symbol: str, terms: list[str]) -> bool:
+    clean_sym = symbol.strip().upper()
+    # Ticker match: case-sensitive word boundary for 1-2 char symbols (e.g. T, V, F, C) to avoid English stopwords;
+    # case-insensitive word boundary for 3+ char symbols (e.g. CMCSA, AAPL, NVDA).
+    if len(clean_sym) <= 2:
+        if re.search(rf'(?:\$|\(|\b){re.escape(clean_sym)}(?:\)|\b)', text):
+            return True
+    else:
+        if re.search(rf'\b{re.escape(clean_sym)}\b', text, flags=re.IGNORECASE):
+            return True
+
+    low = text.lower()
+    for term in terms:
+        if re.search(rf'\b{re.escape(term)}\b', low):
+            return True
+    return False
+
+
+def _extract_headlines(
+    raw_news: list | None,
+    symbol: str = '',
+    company_name: str | None = None,
+    limit: int = 6,
+) -> list[dict]:
+    """Extract and filter headlines so only news directly relevant to `symbol` / `company_name` is kept."""
+    clean_sym = symbol.strip().upper()
+    terms = _company_search_terms(clean_sym, company_name) if clean_sym else []
     items = []
-    for entry in (raw_news or [])[:limit]:
+    seen_titles: set[str] = set()
+
+    for entry in (raw_news or []):
         if not isinstance(entry, dict):
             continue
-        content = entry.get('content') if isinstance(entry.get('content'), dict) else entry
+        has_structured_content = isinstance(entry.get('content'), dict)
+        content = entry['content'] if has_structured_content else entry
         title = str(content.get('title') or entry.get('title') or '').strip()
-        if not title:
+        if not title or title.lower() in seen_titles:
             continue
-        summary = str(content.get('summary') or entry.get('summary') or '').strip()
+        summary = str(content.get('summary') or content.get('description') or entry.get('summary') or '').strip()
+
+        # Filter out tangential multi-ticker roundups & unrelated market articles when symbol context is provided
+        if clean_sym:
+            blob = f'{title} {summary}'
+            direct_mention = _mentions_stock_directly(blob, clean_sym, terms)
+
+            fin = content.get('finance') if isinstance(content.get('finance'), dict) else {}
+            raw_tickers = fin.get('stockTickers') or entry.get('symbols') or []
+            tagged_syms = []
+            for t in raw_tickers:
+                if isinstance(t, dict) and t.get('symbol'):
+                    tagged_syms.append(str(t['symbol']).upper())
+                elif isinstance(t, str):
+                    tagged_syms.append(t.upper())
+
+            focused_ticker_tag = bool(tagged_syms) and (clean_sym in tagged_syms) and (len(tagged_syms) <= 2)
+            is_broad_roundup = any(p in blob.lower() for p in _BROAD_ROUNDUP_PHRASES)
+
+            if has_structured_content or tagged_syms:
+                # Real Yahoo Finance / Alpaca payloads: must either mention the company/ticker directly
+                # or be tagged to at most 2 tickers including this stock (and not a generic market roundup).
+                if is_broad_roundup and not _mentions_stock_directly(title, clean_sym, terms):
+                    continue
+                if not (direct_mention or focused_ticker_tag):
+                    continue
+            elif is_broad_roundup and not direct_mention:
+                continue
+
         provider = content.get('provider')
         if isinstance(provider, dict):
             publisher = str(provider.get('displayName') or 'Yahoo Finance')
         else:
             publisher = str(entry.get('publisher') or 'Yahoo Finance')
         pub_date = str(content.get('pubDate') or entry.get('providerPublishTime') or '')
+
+        seen_titles.add(title.lower())
         items.append({
             'title': title,
             'summary': summary[:240],
             'publisher': publisher,
             'published_at': pub_date,
         })
+        if len(items) >= limit:
+            break
+
     return items
+
+
+_SENTENCE_SPLIT_RE = re.compile(
+    r'(?<!\bInc)(?<!\bCorp)(?<!\bCo)(?<!\bLtd)(?<!\bPlc)(?<!\bSt)(?<!\bMr)(?<!\bDr)(?<!\bMs)(?<!\bNo)\.\s+(?=[A-Z0-9])'
+)
+
+
+def _summarize_company_description(raw_summary: str | None, max_sentences: int = 2, max_chars: int = 320) -> str | None:
+    """Condense Yahoo Finance's longBusinessSummary into a crisp 1–2 sentence company overview."""
+    text = ' '.join(str(raw_summary or '').split()).strip()
+    if not text:
+        return None
+
+    parts = _SENTENCE_SPLIT_RE.split(text)
+    selected: list[str] = []
+    total_len = 0
+    for part in parts:
+        sentence = part.strip()
+        if not sentence:
+            continue
+        if not sentence.endswith(('.', '!', '?')):
+            sentence += '.'
+        if selected and (len(selected) >= max_sentences or total_len + len(sentence) + 1 > max_chars):
+            break
+        selected.append(sentence)
+        total_len += len(sentence) + 1
+
+    out = ' '.join(selected).strip() if selected else text
+    if len(out) > max_chars:
+        cut = out[:max_chars].rsplit(' ', 1)[0].rstrip(',;:')
+        out = f'{cut}...'
+    return out
 
 
 def _extract_fundamentals(raw_info: dict | None) -> dict:
     info = raw_info if isinstance(raw_info, dict) else {}
     fields = {}
     for key in (
+        'longName',
         'shortName',
         'sector',
         'industry',
@@ -282,6 +433,15 @@ def _extract_fundamentals(raw_info: dict | None) -> dict:
         val = info.get(key)
         if val is not None and val != '':
             fields[key] = val
+
+    full_name = str(fields.get('longName') or fields.get('shortName') or '').strip()
+    if full_name:
+        fields['companyName'] = full_name
+
+    short_desc = _summarize_company_description(info.get('longBusinessSummary'))
+    if short_desc:
+        fields['companySummary'] = short_desc
+
     return fields
 
 
@@ -432,7 +592,7 @@ class ResearchAgent:
             tkr = yf.Ticker(symbol)
             try:
                 if hasattr(tkr, 'get_news'):
-                    raw_news = tkr.get_news(count=6) or []
+                    raw_news = tkr.get_news(count=20) or []
                 else:
                     raw_news = getattr(tkr, 'news', []) or []
             except Exception as exc:
@@ -453,20 +613,23 @@ class ResearchAgent:
         except Exception as exc:
             feed_notes.append(f'Ticker metadata lookup skipped ({type(exc).__name__})')
 
-        headlines = _extract_headlines(raw_news)
-        extra_alpaca = _fetch_optional_alpaca_headlines(symbol, lookback_days=lookback_days)
-        if extra_alpaca:
-            existing_titles = {h['title'].lower() for h in headlines}
-            for item in extra_alpaca:
-                if item['title'].lower() not in existing_titles:
-                    headlines.append(item)
-                    existing_titles.add(item['title'].lower())
-
         fundamentals = _extract_fundamentals(raw_info)
         if 'sector' not in fundamentals:
             known_sec = get_known_sector(symbol)
             if known_sec != 'Unknown':
                 fundamentals['sector'] = known_sec
+
+        company_name = str(fundamentals.get('shortName') or raw_info.get('longName') or '').strip() or None
+        headlines = _extract_headlines(raw_news, symbol=symbol, company_name=company_name, limit=6)
+        extra_alpaca = _fetch_optional_alpaca_headlines(
+            symbol, company_name=company_name, lookback_days=lookback_days
+        )
+        if extra_alpaca:
+            existing_titles = {h['title'].lower() for h in headlines}
+            for item in extra_alpaca:
+                if item['title'].lower() not in existing_titles and len(headlines) < 6:
+                    headlines.append(item)
+                    existing_titles.add(item['title'].lower())
 
         as_of_dt = _coerce_to_date(market.get('as_of'))
         calendar = extract_calendar_events(raw_calendar, raw_info, as_of_date=as_of_dt)

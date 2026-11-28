@@ -4,6 +4,7 @@ import yfinance as yf
 from agents.risk_agent import get_risk_policy
 from core.scanner import extract_symbol_bars, scan_market_and_suggest, scan_universe_technicals
 from core.universe import get_universe_tickers, normalize_yahoo_symbol
+from core.workflow import ensure_suggestion_report
 
 
 def _build_multi_ticker_batch(specs: dict[str, tuple[float, float]], n: int = 160) -> pd.DataFrame:
@@ -88,6 +89,26 @@ def test_scanner_filters_unaffordable_stocks_and_shortlists_top_k(monkeypatch, t
     assert scan_res['passed_count'] >= 4
     assert 'BKNG' not in scan_res['shortlist_summary_df']['Ticker'].values
     assert scan_res['candidates'][0]['workflow']['outcome'] == 'SUGGESTION_READY'
+    # Only the #1 candidate generates its [5. Report (AI)] upfront during scan; #2+ are deferred until selected!
+    assert scan_res['candidates'][0]['workflow']['report'] is not None
+    assert scan_res['candidates'][0]['workflow']['report_deferred'] is False
+
+    second = scan_res['candidates'][1]
+    assert second['workflow']['risk']['passed'] is True
+    assert second['workflow']['report'] is None
+    assert second['workflow']['report_deferred'] is True
+
+    # Selecting candidate #2 generates its report on demand and caches it
+    ensure_suggestion_report(
+        df=second['data'],
+        workflow_result=second['workflow'],
+        bankroll=10000.0,
+        policy=get_risk_policy('medium'),
+        db_path=db,
+    )
+    assert second['workflow']['report'] is not None
+    assert second['workflow']['report_deferred'] is False
+    assert second['workflow']['monitor']['agent_checks']['5_report_ai']['status'] == 'OK'
 
 
 def test_scanner_diversifies_shortlist_across_sectors(monkeypatch, tmp_path):

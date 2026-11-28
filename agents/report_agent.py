@@ -72,8 +72,17 @@ def _build_deterministic_markdown(
         else '- All upstream agent checks passed with zero cross-agent warnings.'
     )
 
+    fund = research.get('fundamentals') or {}
+    full_name = str(fund.get('companyName') or fund.get('shortName') or ticker).strip()
+    sector_str = str(fund.get('sector') or risk_gate.get('sector') or 'Unknown').strip()
+    industry_str = str(fund.get('industry') or '').strip()
+    sec_ind_label = f"{sector_str} · {industry_str}" if industry_str else sector_str
+    company_desc = str(fund.get('companySummary') or '').strip()
+    about_line = f"**About {full_name} ({sec_ind_label}):** {company_desc}\n\n" if company_desc else f"**Company:** {full_name} ({sec_ind_label})\n\n"
+
     return (
-        f"### Paper Trade Suggestion: {ticker} ({strategy_idea['strategy_name']})\n\n"
+        f"### Paper Trade Suggestion: {ticker} — {full_name} ({strategy_idea['strategy_name']})\n\n"
+        f"{about_line}"
         f"**Plain-English Summary:** Based on real daily closing data through **{market['as_of']}**, "
         f"**{ticker}** passed the deterministic Risk Gate as a paper long suggestion. "
         f"At the latest close of **${price:,.2f}**, your risk profile permits up to **{shares} whole share(s)** "

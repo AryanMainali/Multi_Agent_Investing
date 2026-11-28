@@ -5,9 +5,9 @@ Implements the 6-stage suggestion-only pipeline:
                     ├─► [3. Strategy] ─► [4. Risk Gate] ─► (No)  [Drop & Log Reason]
   [2. Research AI] ─┘                                   ─► (Yes) [5. Report AI] ◄─ [6. Monitor Agent] ─► Human Decision
 
-Also records per-agent health heartbeats, deduplicated research event flags, and
-proposals (both approved and Risk-rejected) so [6. Monitor Agent] can score both
-groups once their forward horizon passes.
+Supports `defer_report=True` + `ensure_suggestion_report(...)` so multi-ticker market
+scans only generate [5. Report (AI)] upfront for the #1 candidate and lazily generate
+reports for other shortlisted tickers only if the human selects them.
 
 Agents only suggest. Humans decide and trade manually.
 """
@@ -60,6 +60,78 @@ def analyze(
     }
 
 
+def ensure_suggestion_report(
+    df,
+    workflow_result: dict,
+    bankroll: float,
+    policy: RiskPolicy | None = None,
+    llm_config: LLMConfig | None = None,
+    db_path: Path | None = None,
+    log_to_db: bool = True,
+) -> dict:
+    """Lazily generate [5. Report (AI)] & final [6. Monitor] check for a deferred passing candidate."""
+    if not workflow_result.get('risk', {}).get('passed'):
+        return workflow_result
+    if workflow_result.get('report') is not None:
+        return workflow_result
+
+    active_policy = policy or RiskPolicy()
+    target_db = Path(db_path) if db_path is not None else storage_mod.DEFAULT_DB
+    clean_ticker = workflow_result['ticker']
+    monitor_agent = MonitorAgent()
+
+    precheck = workflow_result.get('monitor') or monitor_agent.audit(
+        df=df,
+        market=workflow_result['market'],
+        research=workflow_result['research'],
+        strategy_idea=workflow_result['strategy'],
+        risk_gate=workflow_result['risk'],
+        bankroll=bankroll,
+        policy=active_policy,
+        report=None,
+    )
+    ideas_dir = (target_db.parent / 'reports' / 'ideas') if log_to_db else None
+    report = ReportAgent(llm_config=llm_config).generate(
+        ticker=clean_ticker,
+        market=workflow_result['market'],
+        research=workflow_result['research'],
+        strategy_idea=workflow_result['strategy'],
+        risk_gate=workflow_result['risk'],
+        monitor_precheck=precheck,
+        bankroll=bankroll,
+        output_dir=ideas_dir,
+    )
+    monitor = monitor_agent.audit(
+        df=df,
+        market=workflow_result['market'],
+        research=workflow_result['research'],
+        strategy_idea=workflow_result['strategy'],
+        risk_gate=workflow_result['risk'],
+        bankroll=bankroll,
+        policy=active_policy,
+        report=report,
+    )
+
+    workflow_result['report'] = report
+    workflow_result['monitor'] = monitor
+    workflow_result['report_deferred'] = False
+
+    if log_to_db:
+        record_heartbeat('report', 'ok', f'{clean_ticker}: wrote suggestion brief', db_path=target_db)
+        save_workflow_audit(
+            ticker=clean_ticker,
+            strategy=workflow_result['strategy']['strategy_name'],
+            outcome='SUGGESTION_READY',
+            monitor_status=monitor['status'],
+            warnings=monitor['warnings'],
+            headline=report['headline'],
+            db_path=target_db,
+        )
+        record_heartbeat('monitor', 'ok', f"{clean_ticker}: {monitor['status']}", db_path=target_db)
+
+    return workflow_result
+
+
 def run_suggestion_workflow(
     ticker: str = 'AAPL',
     bankroll: float = 10000.0,
@@ -74,6 +146,7 @@ def run_suggestion_workflow(
     already_held: bool = False,
     open_portfolio_risk: float = 0.0,
     sector_counts: dict[str, int] | None = None,
+    defer_report: bool = False,
 ):
     """Run the full 6-agent suggestion workflow ending in either Drop & Log or a Plain-English Report."""
     if bankroll <= 0:
@@ -195,79 +268,72 @@ def run_suggestion_workflow(
                 db_path=target_db,
             )
             record_heartbeat('monitor', 'ok', f"{clean_ticker}: {monitor['status']}", db_path=target_db)
-        report = None
-    else:
-        # (Yes) -> [6. Monitor Agent] pre-checks -> [5. Report (AI)] -> [6. Monitor Agent] final report check
-        precheck = monitor_agent.audit(
-            df=data,
-            market=market,
-            research=research,
-            strategy_idea=strategy_idea,
-            risk_gate=risk_gate,
-            bankroll=bankroll,
-            policy=active_policy,
-            report=None,
-        )
-        ideas_dir = (target_db.parent / 'reports' / 'ideas') if log_to_db else None
-        report = ReportAgent(llm_config=llm_config).generate(
-            ticker=clean_ticker,
-            market=market,
-            research=research,
-            strategy_idea=strategy_idea,
-            risk_gate=risk_gate,
-            monitor_precheck=precheck,
-            bankroll=bankroll,
-            output_dir=ideas_dir,
-        )
-        monitor = monitor_agent.audit(
-            df=data,
-            market=market,
-            research=research,
-            strategy_idea=strategy_idea,
-            risk_gate=risk_gate,
-            bankroll=bankroll,
-            policy=active_policy,
-            report=report,
-        )
-        outcome = 'SUGGESTION_READY'
-        headline = report['headline']
-        if log_to_db:
-            record_heartbeat('report', 'ok', f"{clean_ticker}: wrote suggestion brief", db_path=target_db)
-            save_proposal(
-                symbol=clean_ticker,
-                as_of=market['as_of'],
-                strategy=strategy_idea['strategy_name'],
-                direction='up',
-                entry_ref_price=strategy_idea['entry_reference_price'],
-                status='approved',
-                horizon_days=int(strategy_idea.get('horizon_days', 5)),
-                probability=ml_prob,
-                backtest_accuracy=ml_acc,
-                conviction_score=strategy_idea['conviction_score'],
-                db_path=target_db,
-            )
-            score_past_proposals({clean_ticker: data}, db_path=target_db)
-            save_workflow_audit(
-                ticker=clean_ticker,
-                strategy=strategy_idea['strategy_name'],
-                outcome=outcome,
-                monitor_status=monitor['status'],
-                warnings=monitor['warnings'],
-                headline=headline,
-                db_path=target_db,
-            )
-            record_heartbeat('monitor', 'ok', f"{clean_ticker}: {monitor['status']}", db_path=target_db)
+        return data, {
+            'ticker': clean_ticker,
+            'source': source,
+            'as_of': market['as_of'],
+            'outcome': outcome,
+            'market': market,
+            'analyst': strategy_idea['analyst_screening'],
+            'research': research,
+            'strategy': strategy_idea,
+            'risk': risk_gate,
+            'report': None,
+            'report_deferred': False,
+            'monitor': monitor,
+        }
 
-    return data, {
+    # Risk Gate PASSED
+    precheck = monitor_agent.audit(
+        df=data,
+        market=market,
+        research=research,
+        strategy_idea=strategy_idea,
+        risk_gate=risk_gate,
+        bankroll=bankroll,
+        policy=active_policy,
+        report=None,
+    )
+    if log_to_db:
+        save_proposal(
+            symbol=clean_ticker,
+            as_of=market['as_of'],
+            strategy=strategy_idea['strategy_name'],
+            direction='up',
+            entry_ref_price=strategy_idea['entry_reference_price'],
+            status='approved',
+            horizon_days=int(strategy_idea.get('horizon_days', 5)),
+            probability=ml_prob,
+            backtest_accuracy=ml_acc,
+            conviction_score=strategy_idea['conviction_score'],
+            db_path=target_db,
+        )
+        score_past_proposals({clean_ticker: data}, db_path=target_db)
+
+    result = {
         'ticker': clean_ticker,
         'source': source,
         'as_of': market['as_of'],
-        'outcome': outcome,
+        'outcome': 'SUGGESTION_READY',
         'market': market,
         'analyst': strategy_idea['analyst_screening'],
         'research': research,
         'strategy': strategy_idea,
         'risk': risk_gate,
-        'report': report,
-        'monitor': monitor,
+        'report': None,
+        'report_deferred': True,
+        'monitor': precheck,
     }
+
+    if not defer_report:
+        ensure_suggestion_report(
+            df=data,
+            workflow_result=result,
+            bankroll=bankroll,
+            policy=active_policy,
+            llm_config=llm_config,
+            db_path=db_path,
+            log_to_db=log_to_db,
+        )
+
+    return data, result

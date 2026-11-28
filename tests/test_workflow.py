@@ -282,6 +282,12 @@ def test_gemini_model_cascade_and_http_error_detail(monkeypatch):
     assert mode == 'llm:gemini:gemini-2.5-flash-lite'
     assert calls[0][1]['x-goog-api-key'] == 'AIza-dummy-test'
 
+    # Retired gemini-2.0-flash is never in GEMINI_FALLBACK_MODELS and auto-upgrades to gemini-2.5-flash
+    from core.llm import GEMINI_FALLBACK_MODELS, resolve_provider_and_key
+    assert all(not m.startswith(('gemini-1.', 'gemini-2.0')) for m in GEMINI_FALLBACK_MODELS)
+    _, _, upgraded = resolve_provider_and_key(LLMConfig(provider='gemini', api_key='AIza-dummy-test', model='gemini-2.0-flash'))
+    assert upgraded == 'gemini-2.5-flash'
+
     # Non-retriable 400 invalid key surfaces exact HTTP status and sanitized reason
     monkeypatch.setattr(
         requests,

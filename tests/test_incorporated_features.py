@@ -396,3 +396,85 @@ def test_upcoming_earnings_blackout_and_ex_dividend_warnings(monkeypatch, tmp_pa
     assert any('Approaching quarterly earnings' in w for w in warn_res['monitor']['warnings'])
     assert any('Ex-dividend date' in w for w in warn_res['monitor']['warnings'])
 
+
+def test_research_filters_unrelated_and_roundup_headlines():
+    from agents.research_agent import _extract_headlines
+
+    raw_yahoo_feed = [
+        # 1. Generic market roundup tagging 6 stocks (tangential — should be DROPPED)
+        {
+            'content': {
+                'title': 'Stock Market Today: Dow Jones Futures Slip While Tech Rally Pauses',
+                'summary': 'Broad market wrap across major indices.',
+                'provider': {'displayName': 'Yahoo Finance'},
+                'finance': {
+                    'stockTickers': [
+                        {'symbol': 'NVDA'}, {'symbol': 'AAPL'}, {'symbol': 'CMCSA'},
+                        {'symbol': 'T'}, {'symbol': 'VZ'}, {'symbol': 'DIS'},
+                    ]
+                },
+            }
+        },
+        # 2. Story about a totally different stock (should be DROPPED)
+        {
+            'content': {
+                'title': 'Why Netflix Stock Jumped 8% After Subscriber Beat',
+                'summary': 'Streaming rival posts strong international additions.',
+                'provider': {'displayName': 'Motley Fool'},
+                'finance': {'stockTickers': [{'symbol': 'NFLX'}]},
+            }
+        },
+        # 3. Direct company-name story (should be KEPT)
+        {
+            'content': {
+                'title': 'Comcast Expands Broadband Fiber Footprint Across Three New Markets',
+                'summary': 'High-margin connectivity additions accelerate.',
+                'provider': {'displayName': 'Reuters'},
+                'finance': {'stockTickers': [{'symbol': 'CMCSA'}, {'symbol': 'CHTR'}, {'symbol': 'T'}]},
+            }
+        },
+        # 4. Single-ticker focused story about a subsidiary/product (should be KEPT)
+        {
+            'content': {
+                'title': 'Live Sports Push Drives Record Streaming Ad Revenue This Quarter',
+                'summary': 'Strong upfront ad commitments boost media division margins.',
+                'provider': {'displayName': 'CNBC'},
+                'finance': {'stockTickers': [{'symbol': 'CMCSA'}]},
+            }
+        },
+    ]
+
+    filtered = _extract_headlines(raw_yahoo_feed, symbol='CMCSA', company_name='Comcast Corporation', limit=6)
+    titles = [h['title'] for h in filtered]
+    assert len(titles) == 2
+    assert 'Comcast Expands Broadband Fiber Footprint Across Three New Markets' in titles
+    assert 'Live Sports Push Drives Record Streaming Ad Revenue This Quarter' in titles
+
+
+def test_company_profile_fundamentals_and_concise_summary():
+    from agents.research_agent import _extract_fundamentals
+
+    raw_info = {
+        'longName': 'Apple Inc.',
+        'shortName': 'Apple',
+        'sector': 'Technology',
+        'industry': 'Consumer Electronics',
+        'marketCap': 3_400_000_000_000,
+        'longBusinessSummary': (
+            'Apple Inc. designs, manufactures, and markets smartphones, personal computers, '
+            'tablets, wearables, and accessories worldwide. The company offers iPhone, Mac, '
+            'iPad, and wearables, home, and accessories. It also provides AppleCare support '
+            'and cloud services, and operates the App Store and Apple Music platforms. '
+            'Apple Inc. was founded in 1976 and is headquartered in Cupertino, California.'
+        ),
+    }
+
+    fund = _extract_fundamentals(raw_info)
+    assert fund['companyName'] == 'Apple Inc.'
+    assert fund['sector'] == 'Technology'
+    assert fund['industry'] == 'Consumer Electronics'
+    assert fund['companySummary'].startswith('Apple Inc. designs, manufactures, and markets smartphones')
+    assert 'Cupertino' not in fund['companySummary']
+
+
+
