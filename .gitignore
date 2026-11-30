@@ -8,3 +8,7 @@ outputs/*.db
 outputs/*.csv
 outputs/reports/
 *.egg-info/
+
+# Local docs and tooling (kept on disk, not pushed)
+docs/
+.claude/

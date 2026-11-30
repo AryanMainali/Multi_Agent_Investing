@@ -14,7 +14,7 @@ from core.exports import (
     dataframe_to_csv_bytes,
 )
 from core.llm import LLMConfig
-from core.portfolio import evaluate_paper_portfolio, get_paper_cash_summary
+from core.portfolio import BENCHMARK_SYMBOL, download_recent_bars, evaluate_paper_portfolio, get_paper_cash_summary
 from core.scanner import scan_market_and_suggest
 from core.storage import (
     clear_paper_positions,
@@ -1194,7 +1194,6 @@ with tab_discover:
                 c_fund = wf['research'].get('fundamentals') or {}
                 c_name = str(c_fund.get('companyName') or c_fund.get('shortName') or '').strip()
                 c_sec = wf['risk']['sector']
-                c_ind = str(c_fund.get('industry') or '').strip()
                 name_part = f" · {c_name}" if (c_name and c_name.upper() != c['ticker'].upper()) else ''
                 status_part = 'passed' if wf['risk']['passed'] else 'rejected'
                 return (
@@ -1262,10 +1261,17 @@ with tab_backtest:
     else:
         st.info('Pick a stock in the **Discover** tab first.')
 
+@st.cache_data(ttl=900, show_spinner=False)
+def _cached_recent_bars(symbols: tuple[str, ...]) -> dict[str, pd.DataFrame]:
+    return download_recent_bars(list(symbols))
+
+
 with tab_portfolio:
+    held = {p['ticker'] for p in cash_ledger['open_positions'] + cash_ledger['closed_positions']}
+    to_fetch = (held | {BENCHMARK_SYMBOL}) - known_bars_map.keys() if held else set()
     portfolio_state = evaluate_paper_portfolio(
         starting_bankroll=bankroll,
-        bars_by_ticker=known_bars_map,
+        bars_by_ticker={**_cached_recent_bars(tuple(sorted(to_fetch))), **known_bars_map},
     )
     render_paper_portfolio_tab(portfolio_state, policy)
 
