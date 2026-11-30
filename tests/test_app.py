@@ -139,3 +139,49 @@ def test_app_manual_mode_dropped_branch_disables_approval(monkeypatch, tmp_path)
     approve_btn = [b for b in at.button if b.label == 'Add to portfolio'][0]
     assert approve_btn.disabled is True
     assert len(storage_mod.list_dropped_ideas(test_db)) == 1
+
+
+def test_demo_mode_uses_free_points_and_separate_database(monkeypatch, tmp_path):
+    specs = {'AAPL': (160.0, 0.45), 'MSFT': (280.0, 0.50), 'NVDA': (110.0, 0.55)}
+    batch_df = _make_batch(specs)
+    live_db = tmp_path / 'live.db'
+    demo_db = tmp_path / 'demo.db'
+    monkeypatch.setattr(storage_mod, 'DEFAULT_DB', live_db)
+    monkeypatch.setattr(scanner_mod, 'get_universe_tickers', lambda scope='sp100': list(specs.keys()))
+    monkeypatch.setattr(yf, 'download', lambda *args, **kwargs: batch_df)
+
+    class DummyTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.info = {'shortName': f'{symbol} Inc.', 'sector': 'Technology'}
+
+        def history(self, period='2y', interval='1d', auto_adjust=True):
+            return batch_df[self.symbol].copy()
+
+        def get_news(self, count=6):
+            return []
+
+    monkeypatch.setattr(yf, 'Ticker', DummyTicker)
+
+    at = AppTest.from_file(APP_PATH).run()
+    next(b for b in at.button if b.label == 'Try demo mode').click().run()
+    assert not at.exception
+    assert at.session_state['demo_mode'] is True
+    assert at.session_state['bankroll'] == 10_000.0
+    assert any('Demo tour' in m.value for m in at.markdown)
+
+    # Practice trades land in the demo database, never in the real paper account.
+    next(b for b in at.button if b.label == 'Add to portfolio').click().run()
+    assert not at.exception
+    assert len(storage_mod.list_paper_positions('OPEN', demo_db)) == 1
+    assert len(storage_mod.list_paper_positions('OPEN', live_db)) == 0
+
+    next(b for b in at.sidebar.button if b.label.startswith('Reset demo')).click().run()
+    assert not at.exception
+    assert len(storage_mod.list_paper_positions(db_path=demo_db)) == 0
+
+    next(b for b in at.sidebar.button if b.label == 'Exit demo').click().run()
+    assert not at.exception
+    assert at.session_state['demo_mode'] is False
+    assert at.session_state['onboarding_complete'] is False
+    assert storage_mod.DEFAULT_DB == live_db
