@@ -6,6 +6,7 @@ Core Design Rule: Agents only suggest. Humans decide and trade manually.
 """
 import pandas as pd
 import streamlit as st
+import core.storage as storage_mod
 from agents.risk_agent import RiskPolicy, get_risk_policy
 from core.backtest import compare_strategies
 from core.exports import (
@@ -48,6 +49,10 @@ st.markdown(
 .app-head .name span { color: #1F5C45; }
 .app-head .meta { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 0.78rem; color: #6B665C; }
 .app-head .meta b { color: #1C1B19; font-weight: 500; }
+.app-head .demo-badge {
+    background: #9A6B12; color: #FAF8F4; font-weight: 500; letter-spacing: 0.08em;
+    padding: 0.15rem 0.5rem; border-radius: 4px;
+}
 </style>
 ''',
     unsafe_allow_html=True,
@@ -65,6 +70,7 @@ def render_header(meta_html: str) -> None:
 ACTION_LABELS = {'SUGGEST_LONG': 'Buy idea', 'AVOID_OR_WAIT': 'Wait'}
 DISCOVERY_SCAN = 'Scan the S&P'
 DISCOVERY_MANUAL = 'Look up a ticker'
+DEMO_POINTS = 10_000.0
 
 RISK_OPTIONS = ['Low', 'Medium', 'High', 'Custom']
 
@@ -288,7 +294,8 @@ def render_candidate_decision_workspace(
                     st.session_state.single_cache.clear()
                     st.session_state.flash_success = (
                         f"Added {int(shares_to_record)} share(s) of {ticker} at ${mkt['price']:.2f} "
-                        f"to your paper portfolio. Stop is ${risk['stop_price']:.2f}."
+                        f"to your {'practice' if st.session_state.get('demo_mode') else 'paper'} portfolio. "
+                        f"Stop is ${risk['stop_price']:.2f}."
                     )
                     st.rerun()
                 except ValueError as err:
@@ -861,8 +868,39 @@ if 'scan_cache' not in st.session_state:
 if 'single_cache' not in st.session_state:
     st.session_state.single_cache = {}
 
+# Demo mode keeps its own database next to the real one, so practice never mixes with your paper account.
+if 'live_db' not in st.session_state:
+    st.session_state.live_db = storage_mod.DEFAULT_DB
+demo_mode: bool = st.session_state.get('demo_mode', False)
+storage_mod.DEFAULT_DB = st.session_state.live_db.with_name('demo.db') if demo_mode else st.session_state.live_db
+
+
+def _set_demo(on: bool) -> None:
+    st.session_state.demo_mode = on
+    st.session_state.scan_cache.clear()
+    st.session_state.single_cache.clear()
+
+
 if not st.session_state.onboarding_complete:
     render_header('Suggestions only · paper money · no broker connection')
+
+    with st.container(border=True):
+        d_text, d_btn = st.columns([3, 1], vertical_alignment='center')
+        d_text.markdown(
+            f"**New here? Try demo mode.**  \n"
+            f"Get {DEMO_POINTS:,.0f} free practice points and a short tour. No setup, and nothing mixes with your paper account."
+        )
+        if d_btn.button('Try demo mode', width='stretch'):
+            st.session_state.update(
+                bankroll=DEMO_POINTS,
+                risk_label='Medium',
+                risk_policy=get_risk_policy('medium'),
+                scan_scope='sp100',
+                onboarding_complete=True,
+                show_tour=True,
+            )
+            _set_demo(True)
+            st.rerun()
 
     st.subheader('Set up your paper account')
     st.write(
@@ -968,6 +1006,7 @@ if not st.session_state.onboarding_complete:
         st.session_state.risk_policy = preview_policy
         st.session_state.scan_scope = 'sp100' if input_scope_label.startswith('S&P 100') else 'sp500'
         st.session_state.onboarding_complete = True
+        _set_demo(False)
         st.rerun()
 
     st.stop()
@@ -1006,7 +1045,10 @@ with st.sidebar:
 
     st.divider()
     s1, s2 = st.columns(2)
-    s1.metric('Cash', f"${cash_ledger['available_cash']:,.0f}", f"of ${bankroll:,.0f}", delta_color='off', delta_arrow='off')
+    if demo_mode:
+        s1.metric('Points', f"{cash_ledger['available_cash']:,.0f}", f"of {bankroll:,.0f} free", delta_color='off', delta_arrow='off')
+    else:
+        s1.metric('Cash', f"${cash_ledger['available_cash']:,.0f}", f"of ${bankroll:,.0f}", delta_color='off', delta_arrow='off')
     s2.metric('Open risk', f"{cash_ledger['open_portfolio_heat_pct']:.1f}%", f"of {policy.max_portfolio_heat * 100:g}% · {open_count} open", delta_color='off', delta_arrow='off')
 
     with st.expander('Strategy and history', expanded=False):
@@ -1020,10 +1062,23 @@ with st.sidebar:
             f"Up to {policy.max_allocation * 100:g}% per stock · {policy.max_risk_fraction * 100:g}% risked per trade · "
             f"{policy.stop_loss_fraction * 100:g}% stop · {policy.max_positions_per_sector} per sector"
         )
-        if st.button('Change balance or risk', width='stretch'):
+        if demo_mode:
+            if not st.session_state.get('show_tour') and st.button('Show demo tour', width='stretch'):
+                st.session_state.show_tour = True
+                st.rerun()
+            if st.button(f'Reset demo ({DEMO_POINTS:,.0f} points)', width='stretch'):
+                clear_paper_positions()
+                _set_demo(True)
+                st.session_state.flash_success = f'Demo reset. You have {DEMO_POINTS:,.0f} free points again.'
+                st.rerun()
+            if st.button('Exit demo', width='stretch'):
+                _set_demo(False)
+                st.session_state.update(onboarding_complete=False, show_tour=False)
+                st.rerun()
+        elif st.button('Change balance or risk', width='stretch'):
             st.session_state.onboarding_complete = False
             st.rerun()
-        if cash_ledger['open_positions'] or cash_ledger['closed_positions']:
+        if not demo_mode and (cash_ledger['open_positions'] or cash_ledger['closed_positions']):
             if st.button('Clear paper positions', width='stretch'):
                 clear_paper_positions()
                 st.session_state.scan_cache.clear()
@@ -1050,14 +1105,36 @@ with st.sidebar:
         llm_cfg = LLMConfig(provider=chosen_provider, api_key=user_api_key or None)
 
 
-render_header(
-    f"Cash <b>${cash_ledger['available_cash']:,.2f}</b> &nbsp;·&nbsp; "
-    f"Open risk <b>{cash_ledger['open_portfolio_heat_pct']:.2f}%</b> of {policy.max_portfolio_heat * 100:g}% &nbsp;·&nbsp; "
-    f"<b>{risk_label}</b> risk &nbsp;·&nbsp; paper money only"
-)
+if demo_mode:
+    render_header(
+        f"<span class=\"demo-badge\">DEMO</span> &nbsp;Points <b>{cash_ledger['available_cash']:,.0f}</b> &nbsp;·&nbsp; "
+        f"Open risk <b>{cash_ledger['open_portfolio_heat_pct']:.2f}%</b> of {policy.max_portfolio_heat * 100:g}% &nbsp;·&nbsp; "
+        f"free practice points, not real money"
+    )
+else:
+    render_header(
+        f"Cash <b>${cash_ledger['available_cash']:,.2f}</b> &nbsp;·&nbsp; "
+        f"Open risk <b>{cash_ledger['open_portfolio_heat_pct']:.2f}%</b> of {policy.max_portfolio_heat * 100:g}% &nbsp;·&nbsp; "
+        f"<b>{risk_label}</b> risk &nbsp;·&nbsp; paper money only"
+    )
 
 if st.session_state.get('flash_success'):
     st.success(st.session_state.pop('flash_success'))
+
+if demo_mode and st.session_state.get('show_tour'):
+    with st.container(border=True):
+        st.markdown(f"**Demo tour.** You have {DEMO_POINTS:,.0f} free points to practice with. One point works like one dollar.")
+        tour = st.columns(4)
+        for col, (title, text) in zip(tour, [
+            ('1 · Discover', 'Pick a stock from the shortlist and read why it came up.'),
+            ('2 · Add to portfolio', 'Spend points on shares. The trade plan sets your stop and target.'),
+            ('3 · Portfolio', 'Watch your points go up or down, and compare with SPY.'),
+            ('4 · Logs', 'After 5 trading days, see whether each idea was right.'),
+        ]):
+            col.markdown(f"**{title}**  \n{text}")
+        if st.button('Got it, hide the tour'):
+            st.session_state.show_tour = False
+            st.rerun()
 
 
 # Resolve active scan or manual candidate once so all 4 tabs share it cleanly
