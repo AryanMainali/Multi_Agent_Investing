@@ -4,6 +4,7 @@ Strictly advisory: marks open paper positions to real Yahoo Finance daily bars a
 surfaces alerts when a stop-loss, 2R target, or strategy exit signal is reached.
 Never auto-closes positions or executes broker trades.
 """
+import contextlib
 from pathlib import Path
 import pandas as pd
 import yfinance as yf
@@ -172,6 +173,32 @@ def _compute_spy_benchmark(
     }
 
 
+def download_recent_bars(symbols: list[str]) -> dict[str, pd.DataFrame]:
+    """One batched Yahoo download of ~1y daily bars; symbols that fail are left out."""
+    if not symbols:
+        return {}
+    try:
+        raw_batch = yf.download(
+            tickers=symbols,
+            period='1y',
+            interval='1d',
+            group_by='ticker',
+            auto_adjust=True,
+            threads=True,
+            progress=False,
+            multi_level_index=True,
+        )
+    except Exception:
+        return {}
+    bars = {}
+    for sym in symbols:
+        sub = extract_symbol_bars(raw_batch, sym, symbols)
+        if sub is not None:
+            with contextlib.suppress(ValueError):
+                bars[sym] = validate_bars(sub)
+    return bars
+
+
 def evaluate_paper_portfolio(
     starting_bankroll: float,
     db_path: Path | None = None,
@@ -189,28 +216,7 @@ def evaluate_paper_portfolio(
     if include_spy_benchmark and all_positions:
         needed_syms.add(BENCHMARK_SYMBOL)
 
-    missing_syms = sorted(s for s in needed_syms if s not in known_bars)
-    if missing_syms:
-        try:
-            raw_batch = yf.download(
-                tickers=missing_syms,
-                period='1y',
-                interval='1d',
-                group_by='ticker',
-                auto_adjust=True,
-                threads=True,
-                progress=False,
-                multi_level_index=True,
-            )
-            for sym in missing_syms:
-                sub = extract_symbol_bars(raw_batch, sym, missing_syms)
-                if sub is not None:
-                    try:
-                        known_bars[sym] = validate_bars(sub)
-                    except ValueError:
-                        pass
-        except Exception:
-            pass
+    known_bars.update(download_recent_bars(sorted(needed_syms - known_bars.keys())))
 
     enriched_open = []
     alerts = []
