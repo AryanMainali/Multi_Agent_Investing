@@ -62,45 +62,45 @@ def test_onboarding_has_no_ticker_input_and_scans_sp_market(monkeypatch, tmp_pat
 
     # Onboarding asks ONLY for paper trading amount, scan scope, and risk tolerance — NO ticker input!
     assert len(at.text_input) == 0
-    assert any('Paper trading amount' in ni.label for ni in at.number_input)
+    assert any('Starting balance' in ni.label for ni in at.number_input)
     assert any('How much risk are you willing to take?' in r.label for r in at.radio)
 
     at.number_input[0].set_value(25000.0)
-    at.radio[0].set_value('High (Aggressive)')
+    at.radio[0].set_value('High')
     at.run()
     assert not at.exception
 
-    start_btn = [b for b in at.button if b.label == 'Scan Market & Start Paper Trading'][0]
+    start_btn = [b for b in at.button if b.label == 'Start scan'][0]
     start_btn.click().run()
     assert not at.exception
 
     # Verify automatic S&P market scan ran, shortlisted Top 5, and rendered the #1 candidate's report & backtests
     assert at.session_state['onboarding_complete'] is True
     assert at.session_state['bankroll'] == 25000.0
-    assert any('Market Scan Overview — S&P 100 Discovery Funnel' in s.value for s in at.subheader)
-    assert any('Risk Gate PASSED' in s.value for s in at.success)
+    assert any('S&P 100 scan' in s.value for s in at.subheader)
+    assert any('Passed the risk check' in s.value for s in at.success)
     assert len(at.multiselect) == 1
     assert at.multiselect[0].value == [spec.name for spec in STRATEGIES.values()]
 
     # Verify human manual paper approval opens a tracked paper position AND logs decision
-    approve_btn = [b for b in at.button if b.label == 'Act Manually (Log Paper Approval)'][0]
+    approve_btn = [b for b in at.button if b.label == 'Add to portfolio'][0]
     approve_btn.click().run()
     assert not at.exception
     assert len(storage_mod.list_decisions(test_db)) == 1
     assert len(storage_mod.list_paper_positions('OPEN', test_db)) == 1
 
     # Verify manual close of that open paper position from the Live Paper Portfolio tab
-    close_btn = [b for b in at.button if b.label == 'Close Selected Paper Position'][0]
+    close_btn = [b for b in at.button if b.label == 'Close position'][0]
     close_btn.click().run()
     assert not at.exception
     assert len(storage_mod.list_paper_positions('OPEN', test_db)) == 0
     assert len(storage_mod.list_paper_positions('CLOSED', test_db)) == 1
 
-    # Switch sidebar to Manual Ticker Lookup override and verify single-ticker workflow works
-    mode_radio = [r for r in at.sidebar.radio if r.label == 'Stock discovery mode'][0]
-    mode_radio.set_value('Manual Ticker Lookup').run()
+    # Switch sidebar to ticker lookup and verify single-ticker workflow works
+    mode_radio = [r for r in at.sidebar.radio if r.label == 'How to find stocks'][0]
+    mode_radio.set_value('Look up a ticker').run()
     assert not at.exception
-    assert any('Candidate Brief — AAPL' in s.value for s in at.subheader)
+    assert any(s.value.startswith('AAPL') for s in at.subheader)
     assert len(at.tabs) >= 4
 
 
@@ -131,11 +131,11 @@ def test_app_manual_mode_dropped_branch_disables_approval(monkeypatch, tmp_path)
     monkeypatch.setattr(yf, 'Ticker', BearishTicker)
 
     at = AppTest.from_file(APP_PATH).run()
-    start_btn = [b for b in at.button if b.label == 'Scan Market & Start Paper Trading'][0]
+    start_btn = [b for b in at.button if b.label == 'Start scan'][0]
     start_btn.click().run()
     assert not at.exception
-    assert any('Risk Gate DROPPED' in w.value for w in at.warning)
+    assert any('failed the risk check' in w.value for w in at.warning)
 
-    approve_btn = [b for b in at.button if b.label == 'Act Manually (Log Paper Approval)'][0]
+    approve_btn = [b for b in at.button if b.label == 'Add to portfolio'][0]
     assert approve_btn.disabled is True
     assert len(storage_mod.list_dropped_ideas(test_db)) == 1

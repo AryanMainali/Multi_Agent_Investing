@@ -1,0 +1,30 @@
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#1F5C45"
+backgroundColor = "#FAF8F4"
+secondaryBackgroundColor = "#F1EEE7"
+textColor = "#1C1B19"
+linkColor = "#1F5C45"
+borderColor = "#E3DED4"
+showWidgetBorder = true
+baseRadius = "6px"
+greenColor = "#1F7A55"
+redColor = "#B5412F"
+yellowColor = "#9A6B12"
+blueColor = "#3F6491"
+grayColor = "#6B665C"
+font = "IBM Plex Sans:https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"
+headingFontSizes = ["1.6rem", "1.35rem", "1.2rem", "1.02rem", "0.95rem", "0.9rem"]
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+metricValueFontSize = "1.55rem"
+metricValueFontWeight = 500
+chartCategoricalColors = ["#1C1B19", "#1F5C45", "#B7791F", "#3F6491", "#B5412F", "#7A6E5D", "#5C8A73"]
+
+[theme.sidebar]
+backgroundColor = "#F2EFE8"
+secondaryBackgroundColor = "#FFFFFF"
+borderColor = "#E3DED4"

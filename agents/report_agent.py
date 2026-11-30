@@ -176,9 +176,9 @@ class ReportAgent:
             final_md = fallback_md
 
         headline = (
-            f"Suggest Paper Long {ticker}: up to {risk_gate['shares']} share(s) "
-            f"(${risk_gate['notional']:,.2f}) | Stop ${risk_gate['stop_price']:,.2f} "
-            f"(${risk_gate['nominal_risk']:,.2f} nominal risk)"
+            f"Buy idea: up to {risk_gate['shares']} share(s) of {ticker} "
+            f"(${risk_gate['notional']:,.2f}), stop at ${risk_gate['stop_price']:,.2f}, "
+            f"${risk_gate['nominal_risk']:,.2f} at risk"
         )
 
         saved_path: str | None = None
