@@ -246,3 +246,53 @@ def test_spy_benchmark_alpha_and_markdown_csv_exports(tmp_path):
     assert 'Agents only suggest' in dossier_md
 
 
+
+
+def test_download_recent_bars_batches_once_and_skips_failures(monkeypatch):
+    import yfinance as yf
+    from core.portfolio import download_recent_bars
+
+    good = _make_bars(50.0)
+    batch = pd.concat({'AAA': good, 'SPY': good}, axis=1)
+    calls = []
+
+    def fake_download(*args, **kwargs):
+        calls.append(kwargs['tickers'])
+        return batch
+
+    monkeypatch.setattr(yf, 'download', fake_download)
+    bars = download_recent_bars(['AAA', 'SPY', 'MISSING'])
+
+    assert calls == [['AAA', 'SPY', 'MISSING']]
+    assert set(bars) == {'AAA', 'SPY'}
+    assert download_recent_bars([]) == {}
+    assert len(calls) == 1
+
+
+def test_download_recent_bars_returns_empty_when_yahoo_fails(monkeypatch):
+    import yfinance as yf
+    from core.portfolio import download_recent_bars
+
+    def broken_download(*args, **kwargs):
+        raise ConnectionError('offline')
+
+    monkeypatch.setattr(yf, 'download', broken_download)
+    assert download_recent_bars(['AAA']) == {}
+
+
+def test_evaluate_portfolio_skips_download_when_bars_are_supplied(monkeypatch, tmp_path):
+    import yfinance as yf
+
+    db = tmp_path / 'cached.db'
+    open_paper_position('AAA', 'SMA 20/50 Crossover', 5, 50.0, 47.5, 55.0, db_path=db, sector='Technology')
+
+    def must_not_download(*args, **kwargs):
+        raise AssertionError('evaluate_paper_portfolio should use the supplied bars')
+
+    monkeypatch.setattr(yf, 'download', must_not_download)
+    result = evaluate_paper_portfolio(
+        starting_bankroll=10_000.0,
+        db_path=db,
+        bars_by_ticker={'AAA': _make_bars(52.0), 'SPY': _make_bars(400.0)},
+    )
+    assert result['open_positions'][0]['current_price'] == 52.0
