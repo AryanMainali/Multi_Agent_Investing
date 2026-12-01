@@ -7,7 +7,7 @@ An educational, **suggestion-only** multi-agent stock discovery, walk-forward ML
 ## Architecture & Six-Agent Pipeline
 
 ```text
-[S&P 100 / S&P 500 / Watchlist]
+[S&P 100 / Nasdaq-100 / Dow 30 / S&P 500 / Watchlist]
              │
              ▼
 [1. Market Data Batch Scanner] ──┐  (filters affordable whole-share fits & ranks diversified Top 5)
@@ -31,7 +31,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env               # optional: add LLM, read-only Alpaca news, or Telegram alert keys
-streamlit run app.py               # interactive dashboard (asks only for paper capital & risk, then scans S&P)
+streamlit run app.py               # dashboard: set paper capital & risk, or click "Try demo mode"
 python run_demo.py                 # CLI runner: scans S&P 100 for Top 5 diversified candidates
 pytest -q                          # unit, scanner, workflow, ML, scorecard, no-order guardrail, and UI tests
 ```
@@ -42,6 +42,7 @@ pytest -q                          # unit, scanner, workflow, ML, scorecard, no-
 |---|---|
 | `python run_demo.py` | Scan S&P 100 for Top 5 sector-diversified fits, run 6-agent pipeline & 7-strategy backtest |
 | `python run_demo.py --scan sp500` | Run full S&P 500 universe discovery scan |
+| `python run_demo.py --scan nasdaq100` | Scan the Nasdaq-100 (also `dow30` and `watchlist`) |
 | `python run_demo.py --mode watchlist` | Evaluate the team watchlist configured in `config/settings.yaml` |
 | `python run_demo.py --ticker AAPL` | Run the 6-agent suggestion workflow & backtester on a single symbol |
 | `python run_demo.py --mode monitor` | Check agent heartbeats, score past approved & rejected ideas, and write daily summary |
@@ -49,8 +50,9 @@ pytest -q                          # unit, scanner, workflow, ML, scorecard, no-
 
 ## Key Capabilities
 
+- **Demo Mode (`app.py`)**: One click on the setup screen gives 10,000 free practice points (1 point = $1), a short guided tour, and a separate demo account (`outputs/demo.db`) so practice trades never mix with your paper portfolio. Reset or exit any time from the sidebar.
 - **Team Settings (`config/settings.yaml` & `.env.example`)**: Shared team-edited configuration for watchlist symbols, ML forecast horizon, walk-forward accuracy windows, risk thresholds, high-severity news blocks, and Monitor staleness alerts.
-- **Autonomous S&P 100 / S&P 500 Scanner (`core/universe.py`, `core/scanner.py`)**: Two-stage batch OHLCV & capital-aware market scanner enforcing whole-share affordability, remaining portfolio heat, and sector diversification.
+- **Market Scanner: S&P 100, Nasdaq-100, Dow 30, S&P 500 or your watchlist (`core/universe.py`, `core/scanner.py`)**: Two-stage batch OHLCV & capital-aware market scanner enforcing whole-share affordability, remaining portfolio heat, and sector diversification.
 - **Structured News Event Flagging (`agents/research_agent.py`, `core/llm.py`)**: Reads Yahoo Finance (plus optional read-only Alpaca News) headlines and flags events (`earnings`, `guidance`, `legal`, `regulatory`, `merger`, `analyst_rating`, `product`, `macro`) with `low`/`medium`/`high` severity via Claude tool-schema / OpenAI / Gemini or built-in keyword rules.
 - **Multi-Strategy + Walk-Forward ML (`agents/strategy_agent.py`, `core/ml_model.py`, `core/strategies.py`)**: Combines 7 active risk-managed strategies (`SMA 20/50`, `EMA 12/26`, `MACD`, `RSI 14`, `Bollinger Bands`, `Donchian 20/10`, and `ML Walk-Forward Logistic (5d)`) with embargoed out-of-sample accuracy tracking.
 - **Deterministic Risk Gate (`agents/risk_agent.py`)**: Hard caps on position allocation, per-trade stop-loss risk, total portfolio heat, sector concentration, volatility, liquidity, and automatic blocking on high-severity adverse news events.
@@ -58,7 +60,12 @@ pytest -q                          # unit, scanner, workflow, ML, scorecard, no-
 - **Monitor Heartbeats & Retrospective Scorecard (`agents/monitor_agent.py`, `core/storage.py`)**: Tracks per-agent heartbeats, scores **both Approved and Risk-Rejected ideas** once their `horizon_days` pass so you can test whether Risk is filtering well against a 50% coin-flip baseline, writes `outputs/reports/daily/`, and supports optional Telegram alerts.
 - **Live Paper Portfolio & `SPY` Benchmark (`core/portfolio.py`, `core/exports.py`)**: Manual paper position ledger, advisory stop/target/exit alerts, `SPY` alpha equity curve comparison, and one-click Markdown/CSV exports.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for full architecture details and the team's next-steps roadmap.
+## Roadmap
+
+1. Gradient-boosted ML models tested across many years and market conditions.
+2. Run the scorecard on live closes for several weeks before trusting any edge.
+3. A shared PostgreSQL database so the whole team sees the same data.
+4. Scheduled weekday runs in the cloud after the 4:45 pm ET close (`--mode schedule` already exists).
 
 ## Data-Source Notice
 
