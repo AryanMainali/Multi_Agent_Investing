@@ -106,6 +106,19 @@ def normalize_yahoo_symbol(symbol: str) -> str:
     return symbol.strip().upper().replace('.', '-')
 
 
+MAX_CUSTOM_TICKERS = 50
+
+
+def parse_ticker_list(text: str) -> list[str]:
+    """Turn 'tsla, amd brk.b' into ['TSLA', 'AMD', 'BRK-B']: valid symbols only, no repeats, at most 50."""
+    out: list[str] = []
+    for raw in re.split(r'[\s,;]+', text or ''):
+        sym = normalize_yahoo_symbol(raw)
+        if sym and re.fullmatch(r'[A-Z0-9\-\^=]{1,10}', sym) and sym not in out:
+            out.append(sym)
+    return out[:MAX_CUSTOM_TICKERS]
+
+
 def _fetch_wikipedia_symbols(url: str, column: str, min_count: int, fallback: list[str], timeout: float) -> list[str]:
     """Read ticker symbols from a Wikipedia table, or return the fallback list if anything goes wrong."""
     try:

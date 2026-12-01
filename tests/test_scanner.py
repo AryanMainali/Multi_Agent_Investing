@@ -170,3 +170,13 @@ def test_unknown_universe_scope_is_rejected():
 
     with pytest.raises(ValueError):
         get_universe_tickers('ftse100')
+
+
+def test_parse_ticker_list_cleans_dedupes_and_caps():
+    from core.universe import MAX_CUSTOM_TICKERS, parse_ticker_list
+
+    assert parse_ticker_list(' tsla, AMD;amd  brk.b\nqqq ') == ['TSLA', 'AMD', 'BRK-B', 'QQQ']
+    assert parse_ticker_list('not a ticker!!, ,,') == ['NOT', 'A']  # 'TICKER!!' is not a valid symbol
+    assert parse_ticker_list('') == []
+    many = ', '.join(f'T{i}' for i in range(80))
+    assert len(parse_ticker_list(many)) == MAX_CUSTOM_TICKERS

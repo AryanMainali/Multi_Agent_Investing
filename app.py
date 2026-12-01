@@ -31,7 +31,7 @@ from core.storage import (
     save_decision,
 )
 from core.strategies import STRATEGIES
-from core.universe import UNIVERSE_LABELS
+from core.universe import MAX_CUSTOM_TICKERS, UNIVERSE_LABELS, parse_ticker_list
 from core.workflow import ensure_suggestion_report, run_suggestion_workflow
 
 st.set_page_config(page_title='Multi-Agent Stock Lab', page_icon=':material/finance:', layout='wide')
@@ -125,7 +125,22 @@ RISK_DESCRIPTIONS = {
     'Custom': 'Set each limit yourself',
 }
 
-SCAN_SCOPES = list(UNIVERSE_LABELS)
+CUSTOM_SCOPE = 'custom'
+SCOPE_LABELS = {**UNIVERSE_LABELS, CUSTOM_SCOPE: 'Custom list'}
+SCAN_SCOPES = list(SCOPE_LABELS)
+DEFAULT_CUSTOM_TICKERS = 'TSLA, AMD, SHOP, UBER, COIN'
+
+
+def custom_tickers_input(where: str) -> list[str]:
+    """Text box for a custom stock list; returns the parsed tickers and remembers the text."""
+    text = st.text_input(
+        f'Your tickers (up to {MAX_CUSTOM_TICKERS}, comma separated)',
+        value=st.session_state.get('custom_tickers', DEFAULT_CUSTOM_TICKERS),
+        key=f'custom_tickers_{where}',
+        help='Any Yahoo Finance symbol works, e.g. TSLA, SHOP, BRK.B or ETFs like QQQ.',
+    )
+    st.session_state.custom_tickers = text
+    return parse_ticker_list(text)
 
 NAME_TO_STRATEGY_KEY = {spec.name: key for key, spec in STRATEGIES.items()}
 ALL_STRATEGY_NAMES = list(NAME_TO_STRATEGY_KEY.keys())
@@ -976,13 +991,15 @@ if not st.session_state.onboarding_complete:
             'Stocks to scan',
             options=SCAN_SCOPES,
             index=SCAN_SCOPES.index(st.session_state.get('scan_scope', 'sp100')),
-            format_func=UNIVERSE_LABELS.get,
+            format_func=SCOPE_LABELS.get,
             help=(
                 'S&P 100: the 100 largest US companies. Nasdaq-100: big, mostly tech names. '
                 'Dow 30: 30 household names, fastest. S&P 500: about 500 stocks, slowest. '
-                'My watchlist: the stocks in config/settings.yaml.'
+                'My watchlist: the stocks in config/settings.yaml. Custom list: type your own tickers.'
             ),
         )
+        if input_scope == CUSTOM_SCOPE:
+            custom_tickers_input('setup')
 
     risk_choice = st.radio(
         'How much risk are you willing to take?',
@@ -1085,8 +1102,10 @@ with st.sidebar:
             'Stocks to scan',
             SCAN_SCOPES,
             index=SCAN_SCOPES.index(st.session_state.get('scan_scope', 'sp100')),
-            format_func=UNIVERSE_LABELS.get,
+            format_func=SCOPE_LABELS.get,
         )
+        if st.session_state.scan_scope == CUSTOM_SCOPE:
+            custom_tickers_input('sidebar')
         if st.button('Run scan again', width='stretch'):
             st.session_state.scan_cache.clear()
             st.rerun()
@@ -1201,8 +1220,17 @@ active_result: dict | None = None
 scan_res: dict | None = None
 
 if discovery_mode == DISCOVERY_SCAN:
+    custom_list = (
+        parse_ticker_list(st.session_state.get('custom_tickers', DEFAULT_CUSTOM_TICKERS))
+        if st.session_state.scan_scope == CUSTOM_SCOPE
+        else None
+    )
+    if custom_list == []:
+        st.info('Type at least one ticker in **Your tickers** in the sidebar, for example TSLA or SHOP.')
+        st.stop()
     scan_key = (
         st.session_state.scan_scope,
+        tuple(custom_list or ()),
         bankroll,
         cash_ledger['available_cash'],
         cash_ledger['open_portfolio_risk'],
@@ -1223,6 +1251,7 @@ if discovery_mode == DISCOVERY_SCAN:
         try:
             scan_res_loaded = scan_market_and_suggest(
                 scope=st.session_state.scan_scope,
+                tickers_override=custom_list,
                 bankroll=bankroll,
                 policy=policy,
                 primary_strategy=primary_strategy_key,
@@ -1295,7 +1324,7 @@ tab_discover, tab_backtest, tab_portfolio, tab_monitor = st.tabs([
 
 with tab_discover:
     if discovery_mode == DISCOVERY_SCAN and scan_res is not None:
-        scope_title = UNIVERSE_LABELS.get(scan_res['scope'], scan_res['scope'])
+        scope_title = SCOPE_LABELS.get(scan_res['scope'], scan_res['scope'])
         st.subheader(f'{scope_title} scan')
 
         f1, f2, f3, f4 = st.columns(4)

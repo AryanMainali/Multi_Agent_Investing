@@ -185,3 +185,38 @@ def test_demo_mode_uses_free_points_and_separate_database(monkeypatch, tmp_path)
     assert at.session_state['demo_mode'] is False
     assert at.session_state['onboarding_complete'] is False
     assert storage_mod.DEFAULT_DB == live_db
+
+
+def test_custom_ticker_list_scans_only_those_symbols(monkeypatch, tmp_path):
+    specs = {'TSLA': (200.0, 0.40), 'AMD': (120.0, 0.35), 'NVDA': (110.0, 0.55)}
+    batch_df = _make_batch(specs)
+    monkeypatch.setattr(storage_mod, 'DEFAULT_DB', tmp_path / 'custom.db')
+    requested = []
+
+    def fake_download(*args, **kwargs):
+        requested.append(list(kwargs.get('tickers') or []))
+        return batch_df
+
+    monkeypatch.setattr(yf, 'download', fake_download)
+
+    class DummyTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.info = {'shortName': f'{symbol} Inc.', 'sector': 'Technology'}
+
+        def history(self, period='2y', interval='1d', auto_adjust=True):
+            return batch_df[self.symbol].copy()
+
+        def get_news(self, count=6):
+            return []
+
+    monkeypatch.setattr(yf, 'Ticker', DummyTicker)
+
+    at = AppTest.from_file(APP_PATH).run()
+    next(s for s in at.selectbox if s.label == 'Stocks to scan').set_value('custom').run()
+    next(t for t in at.text_input if t.label.startswith('Your tickers')).set_value('tsla, amd').run()
+    next(b for b in at.button if b.label == 'Start scan').click().run()
+    assert not at.exception
+    assert any('Custom list scan' in s.value for s in at.subheader)
+    assert ['TSLA', 'AMD'] in requested
+    assert all('NVDA' not in r for r in requested if r and 'SPY' not in r)
