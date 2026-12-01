@@ -9,6 +9,7 @@ from core.ml_model import predict_walk_forward
 from core.strategies import STRATEGIES, _compute_rsi, generate_signals
 
 ACTIVE_STRATEGY_KEYS = [k for k, spec in STRATEGIES.items() if spec.uses_risk_policy]
+ML_STRATEGY_KEY = 'ml_logistic_walkforward'
 
 
 def _evaluate_strategy_stance(prices: pd.DataFrame, key: str) -> dict:
@@ -77,7 +78,8 @@ class StrategyAgent:
         spec = STRATEGIES[key]
         analyst = AnalystAgent().evaluate(df, market)
 
-        strat_cfg = load_settings().get('strategy', {})
+        settings = load_settings()
+        strat_cfg = settings.get('strategy', {})
         horizon_days = int(strat_cfg.get('horizon_days', 5))
         ml_forecast = predict_walk_forward(
             df,
@@ -85,10 +87,17 @@ class StrategyAgent:
             min_history=int(strat_cfg.get('min_history', 90)),
             test_window=int(strat_cfg.get('test_window', 40)),
         )
+        # The ML model only gets a vote when it has beaten a coin flip on days it wasn't trained on.
+        min_ml_accuracy = float(settings.get('risk', {}).get('min_backtest_accuracy', 0.51))
+        ml_trusted = ml_forecast is not None and float(ml_forecast['backtest_accuracy']) >= min_ml_accuracy
 
         votes = {k: _evaluate_strategy_stance(df, k) for k in ACTIVE_STRATEGY_KEYS}
+        if ML_STRATEGY_KEY in votes and not ml_trusted:
+            votes[ML_STRATEGY_KEY] = {**votes[ML_STRATEGY_KEY], 'bullish': False, 'counted': False}
         primary_vote = votes[key]
-        bullish_count = sum(1 for v in votes.values() if v['bullish'])
+        counted_votes = [v for v in votes.values() if v.get('counted', True)]
+        bullish_count = sum(1 for v in counted_votes if v['bullish'])
+        total_votes = len(counted_votes)
 
         conviction = 0
         rationale = []
@@ -117,26 +126,32 @@ class StrategyAgent:
             rationale.append(f"The chart looks weak: trend is {str(market['trend']).lower()}, chart score {h_score:+d}.")
 
         # 3. Multi-strategy agreement across all active strategies
-        majority_threshold = max(4, (len(ACTIVE_STRATEGY_KEYS) + 1) // 2)
+        majority_threshold = max(4, (total_votes + 1) // 2)
         if bullish_count >= majority_threshold:
             conviction += 1
-            rationale.append(f"{bullish_count} of {len(ACTIVE_STRATEGY_KEYS)} strategies agree the stock is heading up.")
+            rationale.append(f"{bullish_count} of {total_votes} strategies agree the stock is heading up.")
         elif bullish_count <= 1:
             conviction -= 1
-            rationale.append(f"Only {bullish_count} of {len(ACTIVE_STRATEGY_KEYS)} strategies think the stock is heading up.")
+            rationale.append(f"Only {bullish_count} of {total_votes} strategies think the stock is heading up.")
 
-        # 4. Walk-forward ML direction model (from team Strategy design)
+        # 4. Walk-forward ML direction model, only when it has proven accurate enough
         if ml_forecast is not None:
             p_up = float(ml_forecast['p_up'])
             acc = float(ml_forecast['backtest_accuracy'])
-            if p_up >= 0.56 and acc >= 0.52:
-                conviction += 1
-            elif p_up <= 0.42 and acc >= 0.52:
-                conviction -= 1
-            rationale.append(
-                f"The ML model gives a {p_up:.0%} chance of being higher in {horizon_days} days, and was right "
-                f"{acc:.0%} of the time over the last {ml_forecast['test_window']} days it wasn't trained on."
-            )
+            if not ml_trusted:
+                rationale.append(
+                    f"The ML model was ignored: it was right only {acc:.0%} of the time over the last "
+                    f"{ml_forecast['test_window']} days it wasn't trained on (needs {min_ml_accuracy:.0%})."
+                )
+            else:
+                if p_up >= 0.56:
+                    conviction += 1
+                elif p_up <= 0.42:
+                    conviction -= 1
+                rationale.append(
+                    f"The ML model gives a {p_up:.0%} chance of being higher in {horizon_days} days, and was right "
+                    f"{acc:.0%} of the time over the last {ml_forecast['test_window']} days it wasn't trained on."
+                )
 
         # 5. AI Research sentiment contribution
         sentiment = str(research.get('sentiment', 'NEUTRAL')).upper()
@@ -171,7 +186,8 @@ class StrategyAgent:
             'entry_reference_price': analyst['price'],
             'analyst_screening': analyst,
             'bullish_strategies_count': bullish_count,
-            'total_active_strategies': len(ACTIVE_STRATEGY_KEYS),
+            'total_active_strategies': total_votes,
+            'ml_trusted': ml_trusted,
             'strategy_votes': votes,
             'rationale': rationale,
             'summary': summary,

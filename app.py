@@ -440,6 +440,7 @@ def render_candidate_decision_workspace(
                     'Stance': str(v['stance']).replace('_', ' ').capitalize(),
                     'Entry signal today': 'Yes' if v['entry_signal_today'] else 'No',
                     'Exit signal today': 'Yes' if v['exit_signal_today'] else 'No',
+                    'Vote counted': 'Yes' if v.get('counted', True) else 'No, not accurate enough',
                 }
                 for v in strat['strategy_votes'].values()
             ]

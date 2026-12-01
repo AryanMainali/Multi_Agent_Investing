@@ -93,3 +93,43 @@ def test_decision_audit(tmp_path):
     assert rows[0][3] == 'REJECT'
     with pytest.raises(ValueError):
         save_decision('AAPL', 'yahoo', 'REAL_BUY', 195.5, db_path=db)
+
+
+def _strategy_inputs():
+    from agents.market_agent import MarketAgent
+    from core.indicators import enrich
+
+    df = enrich(_make_ohlcv_bars(220))
+    return df, MarketAgent().scan(df), {'sentiment': 'NEUTRAL', 'sentiment_score': 0.0}
+
+
+def _forecast(p_up: float, accuracy: float) -> dict:
+    return {'p_up': p_up, 'backtest_accuracy': accuracy, 'test_window': 40, 'horizon_days': 5, 'available': True}
+
+
+def test_inaccurate_ml_model_gets_no_vote(monkeypatch):
+    import agents.strategy_agent as strategy_mod
+
+    df, market, research = _strategy_inputs()
+    monkeypatch.setattr(strategy_mod, 'predict_walk_forward', lambda *a, **k: _forecast(0.80, 0.30))
+    idea = strategy_mod.StrategyAgent().formulate(df, market, research)
+
+    assert idea['ml_trusted'] is False
+    assert idea['strategy_votes'][strategy_mod.ML_STRATEGY_KEY]['counted'] is False
+    assert idea['total_active_strategies'] == len(strategy_mod.ACTIVE_STRATEGY_KEYS) - 1
+    assert any('ML model was ignored' in line for line in idea['rationale'])
+
+
+def test_accurate_ml_model_still_votes_and_scores(monkeypatch):
+    import agents.strategy_agent as strategy_mod
+
+    df, market, research = _strategy_inputs()
+    monkeypatch.setattr(strategy_mod, 'predict_walk_forward', lambda *a, **k: _forecast(0.80, 0.30))
+    ignored = strategy_mod.StrategyAgent().formulate(df, market, research)
+    monkeypatch.setattr(strategy_mod, 'predict_walk_forward', lambda *a, **k: _forecast(0.80, 0.65))
+    trusted = strategy_mod.StrategyAgent().formulate(df, market, research)
+
+    assert trusted['ml_trusted'] is True
+    assert trusted['total_active_strategies'] == len(strategy_mod.ACTIVE_STRATEGY_KEYS)
+    # A confident, accurate model adds one point that an inaccurate one may not.
+    assert trusted['conviction_score'] >= ignored['conviction_score']
