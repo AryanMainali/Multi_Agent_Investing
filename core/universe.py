@@ -1,4 +1,4 @@
-"""Real S&P 100 and S&P 500 ticker universes (Yahoo Finance symbol format).
+"""Real ticker universes: S&P 100, S&P 500, Nasdaq-100, Dow 30 and the team watchlist (Yahoo Finance format).
 
 Contains ticker symbols ONLY — zero synthetic price data. All OHLCV bars,
 fundamentals, and news are fetched live from Yahoo Finance.
@@ -7,6 +7,7 @@ from io import StringIO
 import re
 import pandas as pd
 import requests
+from core.config import load_settings
 
 # S&P 100 liquid large-cap constituents (Yahoo Finance symbol format: '.' -> '-')
 SP100_TICKERS: list[str] = [
@@ -66,35 +67,73 @@ SP500_FALLBACK_TICKERS: list[str] = sorted(set(SP100_TICKERS + [
     'ZBRA', 'ZTS',
 ]))
 
+# Nasdaq-100 fallback (Yahoo Finance format); the live list comes from Wikipedia.
+NASDAQ100_FALLBACK_TICKERS: list[str] = [
+    'AAPL', 'ABNB', 'ADBE', 'ADI', 'ADP', 'ADSK', 'AEP', 'ALNY', 'AMAT', 'AMD',
+    'AMGN', 'AMZN', 'APP', 'ARM', 'ASML', 'AVGO', 'AXON', 'AZN', 'BIIB', 'BKNG',
+    'BKR', 'CCEP', 'CDNS', 'CDW', 'CEG', 'CHTR', 'CMCSA', 'COST', 'CPRT', 'CRWD',
+    'CSCO', 'CSGP', 'CSX', 'CTAS', 'CTSH', 'DASH', 'DDOG', 'DXCM', 'EA', 'EXC',
+    'FANG', 'FAST', 'FTNT', 'GEHC', 'GFS', 'GILD', 'GOOG', 'GOOGL', 'HON', 'IDXX',
+    'INTC', 'INTU', 'ISRG', 'KDP', 'KHC', 'KLAC', 'LIN', 'LRCX', 'LULU', 'MAR',
+    'MCHP', 'MDLZ', 'MELI', 'META', 'MNST', 'MRVL', 'MSFT', 'MSTR', 'MU', 'NFLX',
+    'NVDA', 'NXPI', 'ODFL', 'ON', 'ORLY', 'PANW', 'PAYX', 'PCAR', 'PDD', 'PEP',
+    'PLTR', 'PYPL', 'QCOM', 'REGN', 'ROP', 'ROST', 'SBUX', 'SHOP', 'SNPS', 'TEAM',
+    'TMUS', 'TRI', 'TSLA', 'TTD', 'TTWO', 'TXN', 'VRSK', 'VRTX', 'WBD', 'WDAY',
+    'XEL', 'ZS',
+]
+
+# Dow Jones Industrial Average: 30 stocks, changes a few times a year.
+DOW30_TICKERS: list[str] = [
+    'AAPL', 'AMGN', 'AMZN', 'AXP', 'BA', 'CAT', 'CRM', 'CSCO', 'CVX', 'DIS',
+    'GS', 'HD', 'HON', 'IBM', 'JNJ', 'JPM', 'KO', 'MCD', 'MMM', 'MRK',
+    'MSFT', 'NKE', 'NVDA', 'PG', 'SHW', 'TRV', 'UNH', 'V', 'VZ', 'WMT',
+]
+
 WIKIPEDIA_SP500_URL = 'https://en.wikipedia.org/wiki/List_of_S%26P_500_companies'
+WIKIPEDIA_NASDAQ100_URL = 'https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies'
+
+# Scan scopes shown in the app, in display order.
+UNIVERSE_LABELS: dict[str, str] = {
+    'sp100': 'S&P 100',
+    'nasdaq100': 'Nasdaq-100',
+    'dow30': 'Dow 30',
+    'sp500': 'S&P 500',
+    'watchlist': 'My watchlist',
+}
 
 
 def normalize_yahoo_symbol(symbol: str) -> str:
     return symbol.strip().upper().replace('.', '-')
 
 
-def fetch_sp500_tickers_live(timeout: float = 6.0) -> list[str]:
-    """Fetch live S&P 500 constituent symbols from Wikipedia, falling back to SP500_FALLBACK_TICKERS."""
+def _fetch_wikipedia_symbols(url: str, column: str, min_count: int, fallback: list[str], timeout: float) -> list[str]:
+    """Read ticker symbols from a Wikipedia table, or return the fallback list if anything goes wrong."""
     try:
         resp = requests.get(
-            WIKIPEDIA_SP500_URL,
+            url,
             headers={'User-Agent': 'Mozilla/5.0 (compatible; MultiAgentStockLab/1.0)'},
             timeout=timeout,
         )
         resp.raise_for_status()
-        tables = pd.read_html(StringIO(resp.text))
-        for tbl in tables:
-            if 'Symbol' in tbl.columns:
-                syms = [
-                    normalize_yahoo_symbol(str(s))
-                    for s in tbl['Symbol'].dropna().tolist()
-                ]
+        for tbl in pd.read_html(StringIO(resp.text)):
+            if column in tbl.columns:
+                syms = [normalize_yahoo_symbol(str(s)) for s in tbl[column].dropna().tolist()]
                 valid = [s for s in syms if re.fullmatch(r'[A-Z0-9\-]{1,10}', s)]
-                if len(valid) >= 450:
+                if len(valid) >= min_count:
                     return sorted(set(valid))
     except Exception:
         pass
-    return list(SP500_FALLBACK_TICKERS)
+    return list(fallback)
+
+
+def fetch_sp500_tickers_live(timeout: float = 6.0) -> list[str]:
+    """Fetch live S&P 500 constituent symbols from Wikipedia, falling back to SP500_FALLBACK_TICKERS."""
+    return _fetch_wikipedia_symbols(WIKIPEDIA_SP500_URL, 'Symbol', 450, SP500_FALLBACK_TICKERS, timeout)
+
+
+def fetch_nasdaq100_tickers_live(timeout: float = 6.0) -> list[str]:
+    """Fetch live Nasdaq-100 constituent symbols from Wikipedia, falling back to NASDAQ100_FALLBACK_TICKERS."""
+    return _fetch_wikipedia_symbols(WIKIPEDIA_NASDAQ100_URL, 'Ticker', 90, NASDAQ100_FALLBACK_TICKERS, timeout)
 
 
 # GICS sector mapping for S&P 100 constituents (fast batch-scan diversification & fallback)
@@ -141,10 +180,16 @@ def get_known_sector(symbol: str) -> str:
 
 
 def get_universe_tickers(scope: str = 'sp100', refresh_web: bool = True) -> list[str]:
-    """Return real ticker symbols for 'sp100' or 'sp500'."""
+    """Return real ticker symbols for one of UNIVERSE_LABELS' scopes."""
     key = scope.strip().lower()
     if key == 'sp100':
         return list(SP100_TICKERS)
     if key == 'sp500':
         return fetch_sp500_tickers_live() if refresh_web else list(SP500_FALLBACK_TICKERS)
-    raise ValueError("Universe scope must be 'sp100' or 'sp500'")
+    if key == 'nasdaq100':
+        return fetch_nasdaq100_tickers_live() if refresh_web else list(NASDAQ100_FALLBACK_TICKERS)
+    if key == 'dow30':
+        return list(DOW30_TICKERS)
+    if key == 'watchlist':
+        return sorted({normalize_yahoo_symbol(s) for s in load_settings().get('watchlist') or []})
+    raise ValueError(f"Universe scope must be one of: {', '.join(UNIVERSE_LABELS)}")

@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -151,3 +152,21 @@ def test_scanner_diversifies_shortlist_across_sectors(monkeypatch, tmp_path):
     assert len(sectors) == 4
     assert len(set(sectors)) == 4
 
+
+
+def test_every_scan_universe_returns_tickers_offline():
+    from core.universe import UNIVERSE_LABELS, get_universe_tickers
+
+    sizes = {scope: len(get_universe_tickers(scope, refresh_web=False)) for scope in UNIVERSE_LABELS}
+    assert sizes['sp100'] >= 100
+    assert sizes['nasdaq100'] >= 100
+    assert sizes['dow30'] == 30
+    assert sizes['sp500'] >= 450
+    assert sizes['watchlist'] >= 1
+
+
+def test_unknown_universe_scope_is_rejected():
+    from core.universe import get_universe_tickers
+
+    with pytest.raises(ValueError):
+        get_universe_tickers('ftse100')

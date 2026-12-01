@@ -29,6 +29,7 @@ from core.storage import (
     save_decision,
 )
 from core.strategies import STRATEGIES
+from core.universe import UNIVERSE_LABELS
 from core.workflow import ensure_suggestion_report, run_suggestion_workflow
 
 st.set_page_config(page_title='Multi-Agent Stock Lab', page_icon=':material/finance:', layout='wide')
@@ -81,10 +82,7 @@ RISK_DESCRIPTIONS = {
     'Custom': 'Set each limit yourself',
 }
 
-SCAN_SCOPE_LABELS = [
-    'S&P 100',
-    'S&P 500',
-]
+SCAN_SCOPES = list(UNIVERSE_LABELS)
 
 NAME_TO_STRATEGY_KEY = {spec.name: key for key, spec in STRATEGIES.items()}
 ALL_STRATEGY_NAMES = list(NAME_TO_STRATEGY_KEY.keys())
@@ -911,7 +909,6 @@ if not st.session_state.onboarding_complete:
     default_bankroll = float(st.session_state.get('bankroll', 10000.0))
     default_choice = st.session_state.get('risk_label', 'Medium')
     default_index = RISK_OPTIONS.index(default_choice) if default_choice in RISK_OPTIONS else 1
-    default_scope_idx = 0 if st.session_state.get('scan_scope', 'sp100') == 'sp100' else 1
 
     col_amount, col_scope = st.columns([2, 1])
     with col_amount:
@@ -924,11 +921,16 @@ if not st.session_state.onboarding_complete:
             format='%.2f',
         )
     with col_scope:
-        input_scope_label = st.selectbox(
+        input_scope = st.selectbox(
             'Stocks to scan',
-            options=SCAN_SCOPE_LABELS,
-            index=default_scope_idx,
-            help='S&P 100 is the 100 largest companies and scans faster. S&P 500 covers about 500.',
+            options=SCAN_SCOPES,
+            index=SCAN_SCOPES.index(st.session_state.get('scan_scope', 'sp100')),
+            format_func=UNIVERSE_LABELS.get,
+            help=(
+                'S&P 100: the 100 largest US companies. Nasdaq-100: big, mostly tech names. '
+                'Dow 30: 30 household names, fastest. S&P 500: about 500 stocks, slowest. '
+                'My watchlist: the stocks in config/settings.yaml.'
+            ),
         )
 
     risk_choice = st.radio(
@@ -1004,7 +1006,7 @@ if not st.session_state.onboarding_complete:
         st.session_state.bankroll = float(input_bankroll)
         st.session_state.risk_label = risk_choice
         st.session_state.risk_policy = preview_policy
-        st.session_state.scan_scope = 'sp100' if input_scope_label.startswith('S&P 100') else 'sp500'
+        st.session_state.scan_scope = input_scope
         st.session_state.onboarding_complete = True
         _set_demo(False)
         st.rerun()
@@ -1028,10 +1030,12 @@ with st.sidebar:
     )
 
     if discovery_mode == DISCOVERY_SCAN:
-        curr_scope_idx = 0 if st.session_state.get('scan_scope', 'sp100') == 'sp100' else 1
-        scope_choice = st.radio('Index', SCAN_SCOPE_LABELS, index=curr_scope_idx)
-        active_scope = 'sp100' if scope_choice.startswith('S&P 100') else 'sp500'
-        st.session_state.scan_scope = active_scope
+        st.session_state.scan_scope = st.radio(
+            'Stocks to scan',
+            SCAN_SCOPES,
+            index=SCAN_SCOPES.index(st.session_state.get('scan_scope', 'sp100')),
+            format_func=UNIVERSE_LABELS.get,
+        )
         if st.button('Run scan again', width='stretch'):
             st.session_state.scan_cache.clear()
             st.rerun()
@@ -1238,7 +1242,7 @@ tab_discover, tab_backtest, tab_portfolio, tab_monitor = st.tabs([
 
 with tab_discover:
     if discovery_mode == DISCOVERY_SCAN and scan_res is not None:
-        scope_title = 'S&P 100' if scan_res['scope'] == 'sp100' else 'S&P 500'
+        scope_title = UNIVERSE_LABELS.get(scan_res['scope'], scan_res['scope'])
         st.subheader(f'{scope_title} scan')
 
         f1, f2, f3, f4 = st.columns(4)

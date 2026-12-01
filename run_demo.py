@@ -21,6 +21,7 @@ from core.portfolio import evaluate_paper_portfolio
 from core.scanner import scan_market_and_suggest
 from core.storage import list_proposals
 from core.strategies import STRATEGIES
+from core.universe import UNIVERSE_LABELS
 from core.workflow import run_suggestion_workflow
 
 log = get_logger('runner')
@@ -204,7 +205,7 @@ def main():
         default='once',
         help='Execution mode: once (S&P scan), watchlist (config/settings.yaml), monitor (scorecard & health), or schedule',
     )
-    parser.add_argument('--scan', choices=['sp100', 'sp500'], default='sp100', help='Market scan universe when --ticker is omitted (default: sp100)')
+    parser.add_argument('--scan', choices=list(UNIVERSE_LABELS), default='sp100', help='Market scan universe when --ticker is omitted (default: sp100)')
     parser.add_argument('--top-k', type=int, default=5, help='Number of top candidates to run through the 6-agent pipeline (default: 5)')
     parser.add_argument('--ticker', default=None, help='Optional manual stock ticker override (skips market scan if provided)')
     parser.add_argument('--bankroll', type=float, default=None, help='Starting paper trading capital ($)')
