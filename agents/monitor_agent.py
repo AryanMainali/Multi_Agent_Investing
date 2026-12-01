@@ -180,7 +180,7 @@ class MonitorAgent:
             and research.get('sentiment') == 'BEARISH'
         )
         if divergence:
-            warnings.append('Cross-agent divergence: Strategy suggests LONG while Research sentiment is BEARISH.')
+            warnings.append('Mixed signals: the strategy says buy, but recent news is mostly negative.')
         low_consensus = (
             strategy_idea.get('action') == 'SUGGEST_LONG'
             and int(strategy_idea.get('bullish_strategies_count', 0)) < 3

@@ -96,34 +96,34 @@ class StrategyAgent:
         # 1. Primary strategy stance & fresh signal
         if primary_vote['entry_signal_today']:
             conviction += 2
-            rationale.append(f"{spec.name} triggered a fresh entry signal on latest close ({spec.entry_reason}).")
+            rationale.append(f"{spec.name} gave a new buy signal at the last close ({spec.entry_reason}).")
         elif primary_vote['exit_signal_today']:
             conviction -= 2
-            rationale.append(f"{spec.name} triggered an exit signal on latest close ({spec.exit_reason}).")
+            rationale.append(f"{spec.name} gave a sell signal at the last close ({spec.exit_reason}).")
         elif primary_vote['bullish']:
             conviction += 1
-            rationale.append(f"{spec.name} remains in a constructive bullish regime ({primary_vote['stance']}).")
+            rationale.append(f"{spec.name} still points up.")
         else:
             conviction -= 1
-            rationale.append(f"{spec.name} is currently in a non-bullish / defensive posture ({primary_vote['stance']}).")
+            rationale.append(f"{spec.name} does not point up right now.")
 
         # 2. Broad market/analyst technical score
         h_score = int(analyst['heuristic_score'])
         if h_score >= 2:
             conviction += 1
-            rationale.append(f"Technical screening score is supportive ({h_score:+d}; trend={market['trend']}).")
+            rationale.append(f"The chart looks healthy: trend is {str(market['trend']).lower()}, chart score {h_score:+d}.")
         elif h_score <= -2:
             conviction -= 1
-            rationale.append(f"Technical screening score is weak ({h_score:+d}; trend={market['trend']}).")
+            rationale.append(f"The chart looks weak: trend is {str(market['trend']).lower()}, chart score {h_score:+d}.")
 
         # 3. Multi-strategy agreement across all active strategies
         majority_threshold = max(4, (len(ACTIVE_STRATEGY_KEYS) + 1) // 2)
         if bullish_count >= majority_threshold:
             conviction += 1
-            rationale.append(f"{bullish_count}/{len(ACTIVE_STRATEGY_KEYS)} active strategies align constructively.")
+            rationale.append(f"{bullish_count} of {len(ACTIVE_STRATEGY_KEYS)} strategies agree the stock is heading up.")
         elif bullish_count <= 1:
             conviction -= 1
-            rationale.append(f"Only {bullish_count}/{len(ACTIVE_STRATEGY_KEYS)} active strategies show bullish posture.")
+            rationale.append(f"Only {bullish_count} of {len(ACTIVE_STRATEGY_KEYS)} strategies think the stock is heading up.")
 
         # 4. Walk-forward ML direction model (from team Strategy design)
         if ml_forecast is not None:
@@ -134,30 +134,30 @@ class StrategyAgent:
             elif p_up <= 0.42 and acc >= 0.52:
                 conviction -= 1
             rationale.append(
-                f"Walk-forward ML ({horizon_days}d logistic model): P(up)={p_up:.0%}, "
-                f"held-out accuracy={acc:.0%} over last {ml_forecast['test_window']} settled bars."
+                f"The ML model gives a {p_up:.0%} chance of being higher in {horizon_days} days, and was right "
+                f"{acc:.0%} of the time over the last {ml_forecast['test_window']} days it wasn't trained on."
             )
 
         # 5. AI Research sentiment contribution
         sentiment = str(research.get('sentiment', 'NEUTRAL')).upper()
         if sentiment == 'BULLISH':
             conviction += 1
-            rationale.append(f"Research (AI) sentiment is BULLISH ({research.get('sentiment_score', 0):+.2f}).")
+            rationale.append(f"Recent news is mostly positive (tone {research.get('sentiment_score', 0):+.2f}).")
         elif sentiment == 'BEARISH':
             conviction -= 1
-            rationale.append(f"Research (AI) sentiment is BEARISH ({research.get('sentiment_score', 0):+.2f}).")
+            rationale.append(f"Recent news is mostly negative (tone {research.get('sentiment_score', 0):+.2f}).")
         else:
-            rationale.append('Research (AI) sentiment is NEUTRAL; technicals carry primary weight.')
+            rationale.append('Recent news is neutral, so the chart matters most.')
 
         conviction = max(-5, min(5, conviction))
         if conviction >= 1 and not primary_vote['exit_signal_today']:
             action = 'SUGGEST_LONG'
             direction = 'LONG'
-            summary = f"Constructive paper long candidate via {spec.name} (conviction {conviction:+d}/5)."
+            summary = f"Buy idea based on {spec.name} (score {conviction:+d} of 5)."
         else:
             action = 'AVOID_OR_WAIT'
             direction = 'FLAT'
-            summary = f"No long suggestion — conditions favor staying flat / waiting (conviction {conviction:+d}/5)."
+            summary = f"No buy idea for now; better to wait (score {conviction:+d} of 5)."
 
         return {
             'strategy_key': key,
