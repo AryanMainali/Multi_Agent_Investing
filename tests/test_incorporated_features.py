@@ -8,6 +8,7 @@
 from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
+import pytest
 import requests
 import yfinance as yf
 
@@ -478,3 +479,56 @@ def test_company_profile_fundamentals_and_concise_summary():
 
 
 
+
+
+def test_save_env_value_updates_one_line_and_clears(tmp_path, monkeypatch):
+    import os
+    from core.config import save_env_value
+
+    env_file = tmp_path / '.env'
+    env_file.write_text('# comment\nOPENAI_API_KEY=\nGEMINI_MODEL=gemini-2.5-flash\n', encoding='utf-8')
+
+    save_env_value('OPENAI_API_KEY', '  test-key-1234  ', dotenv_path=env_file)
+    assert env_file.read_text(encoding='utf-8') == '# comment\nOPENAI_API_KEY=test-key-1234\nGEMINI_MODEL=gemini-2.5-flash\n'
+    assert os.environ['OPENAI_API_KEY'] == 'test-key-1234'
+
+    save_env_value('ANTHROPIC_API_KEY', 'test-anthropic', dotenv_path=env_file)
+    assert env_file.read_text(encoding='utf-8').endswith('ANTHROPIC_API_KEY=test-anthropic\n')
+
+    save_env_value('OPENAI_API_KEY', '', dotenv_path=env_file)
+    assert 'OPENAI_API_KEY=\n' in env_file.read_text(encoding='utf-8')
+    assert 'OPENAI_API_KEY' not in os.environ
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+
+
+def test_save_env_value_rejects_keys_with_line_breaks(tmp_path):
+    from core.config import save_env_value
+
+    with pytest.raises(ValueError):
+        save_env_value('OPENAI_API_KEY', 'abc\nEVIL=1', dotenv_path=tmp_path / '.env')
+    assert not (tmp_path / '.env').exists()
+
+
+def test_app_api_keys_section_saves_and_removes_a_key(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import core.config as config_mod
+    from streamlit.testing.v1 import AppTest
+
+    env_file = tmp_path / '.env'
+    monkeypatch.setattr(config_mod, 'ENV_PATH', env_file)
+    app_path = Path(__file__).resolve().parents[1] / 'app.py'
+
+    at = AppTest.from_file(str(app_path)).run()
+    assert not at.exception
+    next(t for t in at.text_input if t.label == 'OpenAI API key').set_value('test-key-9876').run()
+    next(b for b in at.button if b.label == 'Save key').click().run()
+    assert not at.exception
+    assert os.environ['OPENAI_API_KEY'] == 'test-key-9876'
+    assert 'OPENAI_API_KEY=test-key-9876' in env_file.read_text(encoding='utf-8')
+    assert any('OpenAI key saved' in s.value for s in at.success)
+
+    next(b for b in at.button if b.label == 'Remove OpenAI key').click().run()
+    assert not at.exception
+    assert not os.environ.get('OPENAI_API_KEY')
+    assert 'OPENAI_API_KEY=\n' in env_file.read_text(encoding='utf-8')

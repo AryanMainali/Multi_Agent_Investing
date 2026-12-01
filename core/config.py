@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -196,6 +197,32 @@ class EnvConfig:
     @property
     def telegram_enabled(self) -> bool:
         return bool(self.telegram_token and self.telegram_chat_id)
+
+
+def save_env_value(name: str, value: str, dotenv_path: Path | None = None) -> None:
+    """Set NAME=value in .env (created from .env.example if missing), keeping every other line.
+
+    An empty value clears the key. The variable is also updated in this process.
+    """
+    value = value.strip()
+    if not re.fullmatch(r'[A-Z][A-Z0-9_]*', name) or any(ch.isspace() for ch in value):
+        raise ValueError('API keys cannot contain spaces or line breaks')
+    target = dotenv_path or ENV_PATH
+    if not target.exists():
+        example = target.with_name('.env.example')
+        target.write_text(example.read_text(encoding='utf-8') if example.exists() else '', encoding='utf-8')
+    lines = target.read_text(encoding='utf-8').splitlines()
+    for i, line in enumerate(lines):
+        if line.split('=', 1)[0].strip() == name:
+            lines[i] = f'{name}={value}'
+            break
+    else:
+        lines.append(f'{name}={value}')
+    target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    if value:
+        os.environ[name] = value
+    else:
+        os.environ.pop(name, None)
 
 
 def load_env(dotenv_path: Path | None = None) -> EnvConfig:

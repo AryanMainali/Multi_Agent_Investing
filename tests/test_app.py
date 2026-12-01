@@ -61,7 +61,7 @@ def test_onboarding_has_no_ticker_input_and_scans_sp_market(monkeypatch, tmp_pat
     assert not at.exception
 
     # Onboarding asks ONLY for paper trading amount, scan scope, and risk tolerance — NO ticker input!
-    assert len(at.text_input) == 0
+    assert [t.label for t in at.text_input] == ['OpenAI API key']  # only the optional API key box
     assert any('Starting balance' in ni.label for ni in at.number_input)
     assert any('How much risk are you willing to take?' in r.label for r in at.radio)
 

@@ -4,9 +4,11 @@ live paper portfolio vs. SPY benchmark, and System Monitor scorecard & logs.
 
 Core Design Rule: Agents only suggest. Humans decide and trade manually.
 """
+import os
 import pandas as pd
 import streamlit as st
 import core.storage as storage_mod
+from core.config import load_dotenv_file, save_env_value
 from agents.risk_agent import RiskPolicy, get_risk_policy
 from core.backtest import compare_strategies
 from core.exports import (
@@ -66,6 +68,47 @@ def render_header(meta_html: str) -> None:
         f'<div class="meta">{meta_html}</div></div>',
         unsafe_allow_html=True,
     )
+
+
+API_KEY_ENV = {'OpenAI': 'OPENAI_API_KEY', 'Anthropic': 'ANTHROPIC_API_KEY', 'Google Gemini': 'GEMINI_API_KEY'}
+
+
+def render_api_keys(where: str) -> None:
+    """Add, keep or remove your own AI provider keys. `where` keeps widget keys unique per placement."""
+    st.caption(
+        'Optional. With a key, news reading and reports use that AI model. '
+        'Without one, the app uses its built-in rules. Keys are never pushed to GitHub.'
+    )
+    for label, env_name in API_KEY_ENV.items():
+        current = os.environ.get(env_name, '').strip()
+        st.markdown(f"{label}: **{'…' + current[-4:] if current else 'not set'}**")
+
+    provider = st.selectbox('Provider', list(API_KEY_ENV), key=f'api_provider_{where}')
+    env_name = API_KEY_ENV[provider]
+    new_key = st.text_input(f'{provider} API key', type='password', key=f'api_key_{where}')
+    remember = st.checkbox(
+        'Remember on this computer',
+        value=True,
+        key=f'api_remember_{where}',
+        help='Saves the key in the .env file in this folder, which git ignores. Untick to use it only until the app stops.',
+    )
+    save_col, remove_col = st.columns(2)
+    if save_col.button('Save key', key=f'api_save_{where}', width='stretch', disabled=not new_key.strip()):
+        try:
+            if remember:
+                save_env_value(env_name, new_key)
+            elif any(ch.isspace() for ch in new_key.strip()):
+                raise ValueError('API keys cannot contain spaces or line breaks')
+            else:
+                os.environ[env_name] = new_key.strip()
+            st.session_state.flash_success = f'{provider} key saved' + (' on this computer.' if remember else ' until the app stops.')
+            st.rerun()
+        except ValueError as err:
+            st.error(str(err))
+    if os.environ.get(env_name) and remove_col.button(f'Remove {provider} key', key=f'api_remove_{where}', width='stretch'):
+        save_env_value(env_name, '')
+        st.session_state.flash_success = f'{provider} key removed.'
+        st.rerun()
 
 
 ACTION_LABELS = {'SUGGEST_LONG': 'Buy idea', 'AVOID_OR_WAIT': 'Wait'}
@@ -880,8 +923,12 @@ def _set_demo(on: bool) -> None:
     st.session_state.single_cache.clear()
 
 
+load_dotenv_file()
+
 if not st.session_state.onboarding_complete:
     render_header('Suggestions only · paper money · no broker connection')
+    if st.session_state.get('flash_success'):
+        st.success(st.session_state.pop('flash_success'))
 
     with st.container(border=True):
         d_text, d_btn = st.columns([3, 1], vertical_alignment='center')
@@ -900,6 +947,9 @@ if not st.session_state.onboarding_complete:
             )
             _set_demo(True)
             st.rerun()
+
+    with st.expander('Add your own AI key (optional)'):
+        render_api_keys('setup')
 
     st.subheader('Set up your paper account')
     st.write(
@@ -1092,22 +1142,24 @@ with st.sidebar:
 
     with st.expander('AI model', expanded=False):
         provider_label = st.selectbox(
-            'Provider',
-            ['Auto (uses .env key if set)', 'OpenAI', 'Anthropic', 'Google Gemini', 'None (rules only)'],
+            'Use',
+            ['Auto (first key found)', 'OpenAI', 'Anthropic', 'Google Gemini', 'None (rules only)'],
             index=0,
         )
         provider_map = {
-            'Auto (uses .env key if set)': 'auto',
+            'Auto (first key found)': 'auto',
             'OpenAI': 'openai',
             'Anthropic': 'anthropic',
             'Google Gemini': 'gemini',
             'None (rules only)': 'none',
         }
         chosen_provider = provider_map[provider_label]
-        user_api_key = ''
-        if chosen_provider in ('openai', 'anthropic', 'gemini'):
-            user_api_key = st.text_input('API key (not saved)', type='password')
-        llm_cfg = LLMConfig(provider=chosen_provider, api_key=user_api_key or None)
+        if provider_label in API_KEY_ENV and not os.environ.get(API_KEY_ENV[provider_label]):
+            st.caption(f'No {provider_label} key yet. Add one under **API keys**, or the built-in rules are used.')
+        llm_cfg = LLMConfig(provider=chosen_provider)
+
+    with st.expander('API keys', expanded=False):
+        render_api_keys('sidebar')
 
 
 if demo_mode:
