@@ -69,7 +69,7 @@ def render_header(meta_html: str) -> None:
 
 
 ACTION_LABELS = {'SUGGEST_LONG': 'Buy idea', 'AVOID_OR_WAIT': 'Wait'}
-DISCOVERY_SCAN = 'Scan the S&P'
+DISCOVERY_SCAN = 'Scan a stock list'
 DISCOVERY_MANUAL = 'Look up a ticker'
 DEMO_POINTS = 10_000.0
 
